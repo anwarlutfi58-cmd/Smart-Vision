@@ -1,0 +1,70 @@
+package com.pla.smartvision
+
+import android.content.Context
+
+/**
+ * Penyimpanan pengaturan aplikasi lewat SharedPreferences.
+ */
+class SettingsManager(context: Context) {
+
+    companion object {
+        const val CAMERA_BACK = "back"
+        const val CAMERA_FRONT = "front"
+        const val CAMERA_BOTH = "both"
+
+        const val FLASH_OFF = "off"
+        const val FLASH_ON = "on"
+        const val FLASH_AUTO = "auto"
+
+        const val FORMAT_JPG = "jpg"
+        const val FORMAT_PNG = "png"
+        const val FORMAT_WEBP = "webp"
+
+        const val CAPTURE_ONCE = "once"
+        const val CAPTURE_REPEAT = "repeat"
+
+        const val MIN_IMAGE_SIZE = 1200
+        const val MAX_IMAGE_SIZE = 6000
+        const val DEFAULT_IMAGE_SIZE = 1600
+
+        val IMAGE_SIZE_OPTIONS = intArrayOf(1200, 1600, 2000, 2400, 3000, 4000, 5000, 6000)
+
+        private const val PREF = "smartvision_settings"
+        private const val KEY_CAMERA = "camera"
+        private const val KEY_FLASH = "flash"
+        private const val KEY_AUTOCAPTURE = "autocapture"
+        private const val KEY_FORMAT = "image_format"
+        private const val KEY_SIZE = "image_size"
+        private const val KEY_CAPTURE_MODE = "capture_mode"
+    }
+
+    private val prefs = context.applicationContext
+        .getSharedPreferences(PREF, Context.MODE_PRIVATE)
+
+    var cameraSetting: String
+        get() = prefs.getString(KEY_CAMERA, CAMERA_BACK) ?: CAMERA_BACK
+        set(value) { prefs.edit().putString(KEY_CAMERA, value).apply() }
+
+    var flashMode: String
+        get() = prefs.getString(KEY_FLASH, FLASH_AUTO) ?: FLASH_AUTO
+        set(value) { prefs.edit().putString(KEY_FLASH, value).apply() }
+
+    var autoCaptureFace: Boolean
+        get() = prefs.getBoolean(KEY_AUTOCAPTURE, false)
+        set(value) { prefs.edit().putBoolean(KEY_AUTOCAPTURE, value).apply() }
+
+    var imageFormat: String
+        get() = prefs.getString(KEY_FORMAT, FORMAT_JPG) ?: FORMAT_JPG
+        set(value) { prefs.edit().putString(KEY_FORMAT, value).apply() }
+
+    var imageSize: Int
+        get() = prefs.getInt(KEY_SIZE, DEFAULT_IMAGE_SIZE)
+            .coerceIn(MIN_IMAGE_SIZE, MAX_IMAGE_SIZE)
+        set(value) = prefs.edit()
+            .putInt(KEY_SIZE, value.coerceIn(MIN_IMAGE_SIZE, MAX_IMAGE_SIZE))
+            .apply()
+
+    var faceCaptureMode: String
+        get() = prefs.getString(KEY_CAPTURE_MODE, CAPTURE_ONCE) ?: CAPTURE_ONCE
+        set(value) { prefs.edit().putString(KEY_CAPTURE_MODE, value).apply() }
+}

@@ -1,0 +1,426 @@
+package com.pla.smartvision
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.widget.Button
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.math.sqrt
+
+class CameraActivity : AppCompatActivity() {
+
+    companion object {
+        const val EXTRA_MODE = "mode"
+        const val MODE_COLOR = "color"
+        const val MODE_FACE = "face"
+        private const val SPEAK_INTERVAL_MS = 3000L
+        private const val CAPTURE_INTERVAL_MS = 5000L
+        private const val DARK_LUMINANCE = 0.3f
+        private const val MOVEMENT_THRESHOLD = 0.18f
+        private const val FACE_LOST_RESET_MS = 1500L
+        private const val AUTOFOCUS_INTERVAL_MS = 2500L
+    }
+
+    private lateinit var previewView: PreviewView
+    private lateinit var statusText: TextView
+    private lateinit var flashStatusText: TextView
+    private lateinit var speechManager: SpeechManager
+    private lateinit var settingsManager: SettingsManager
+    private lateinit var cameraExecutor: ExecutorService
+
+    private var mode: String = MODE_COLOR
+    private var lastSpeakTime = 0L
+    private var lastCaptureTime = 0L
+
+    private var camera: Camera? = null
+    private var faceAnalyzer: FaceAnalyzer? = null
+
+    // Logika "sekali per posisi"
+    private var hasCaptured = false
+    private var lastCapturedFaceX = -1f
+    private var lastCapturedFaceY = -1f
+    private var faceLostTime = 0L
+
+    // Autofokus pintar
+    private lateinit var focusHandler: Handler
+    private val focusRunnable = object : Runnable {
+        override fun run() {
+            triggerCenterFocus()
+            focusHandler.postDelayed(this, AUTOFOCUS_INTERVAL_MS)
+        }
+    }
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startCamera()
+        } else {
+            val msg = getString(R.string.camera_permission_required)
+            statusText.text = msg
+            speechManager.speak(msg)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_camera)
+
+        previewView = findViewById(R.id.previewView)
+        statusText = findViewById(R.id.statusText)
+        flashStatusText = findViewById(R.id.flashStatusText)
+        speechManager = SpeechManager(this)
+        settingsManager = SettingsManager(this)
+        cameraExecutor = Executors.newSingleThreadExecutor()
+        focusHandler = Handler(Looper.getMainLooper())
+
+        mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_COLOR
+        statusText.text = if (mode == MODE_COLOR) {
+            getString(R.string.mode_color)
+        } else {
+            getString(R.string.mode_face)
+        }
+
+        updateFlashIndicator()
+        findViewById<Button>(R.id.btnBack).setOnClickListener { finish() }
+
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+            == PackageManager.PERMISSION_GRANTED
+        ) {
+            startCamera()
+        } else {
+            permissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private fun updateFlashIndicator() {
+        val resId = when (settingsManager.flashMode) {
+            SettingsManager.FLASH_ON -> R.string.flash_indicator_on
+            SettingsManager.FLASH_OFF -> R.string.flash_indicator_off
+            else -> R.string.flash_indicator_auto
+        }
+        flashStatusText.setText(resId)
+    }
+
+    private fun startCamera() {
+        val providerFuture = ProcessCameraProvider.getInstance(this)
+        providerFuture.addListener({
+            try {
+                val provider = providerFuture.get()
+
+                val preview = Preview.Builder().build().also {
+                    it.setSurfaceProvider(previewView.surfaceProvider)
+                }
+
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+
+                if (mode == MODE_COLOR) {
+                    analysis.setAnalyzer(cameraExecutor, ColorAnalyzer { result ->
+                        handleColorResult(result)
+                    })
+                } else {
+                    val fa = FaceAnalyzer { result -> handleFaceResult(result) }
+                    faceAnalyzer = fa
+                    analysis.setAnalyzer(cameraExecutor, fa)
+                }
+
+                provider.unbindAll()
+
+                val selectors: List<CameraSelector> =
+                    when (settingsManager.cameraSetting) {
+                        SettingsManager.CAMERA_FRONT -> listOf(
+                            CameraSelector.DEFAULT_FRONT_CAMERA,
+                            CameraSelector.DEFAULT_BACK_CAMERA
+                        )
+                        SettingsManager.CAMERA_BACK -> listOf(
+                            CameraSelector.DEFAULT_BACK_CAMERA,
+                            CameraSelector.DEFAULT_FRONT_CAMERA
+                        )
+                        else -> listOf(
+                            CameraSelector.DEFAULT_BACK_CAMERA,
+                            CameraSelector.DEFAULT_FRONT_CAMERA
+                        )
+                    }
+
+                var bound = false
+                for (selector in selectors) {
+                    try {
+                        camera = provider.bindToLifecycle(
+                            this, selector, preview, analysis
+                        )
+                        bound = true
+                        break
+                    } catch (_: Exception) {
+                        // coba selector berikutnya
+                    }
+                }
+
+                if (!bound) {
+                    statusText.text = "Kamera tidak tersedia di perangkat ini"
+                    return@addListener
+                }
+
+                applyFlashMode()
+                startAutofocusLoop()
+            } catch (e: Exception) {
+                statusText.text = "Gagal membuka kamera: ${e.message}"
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    // ================= Autofokus pintar =================
+
+    private fun startAutofocusLoop() {
+        focusHandler.removeCallbacks(focusRunnable)
+        focusHandler.postDelayed(focusRunnable, 400L)
+    }
+
+    private fun triggerCenterFocus() {
+        val cam = camera ?: return
+        try {
+            val w = previewView.width
+            val h = previewView.height
+            if (w <= 0 || h <= 0) return
+            val factory = previewView.meteringPointFactory
+            val point = factory.createPoint(w / 2f, h / 2f)
+            val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
+                .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                .build()
+            cam.cameraControl.startFocusAndMetering(action)
+        } catch (_: Exception) {
+            // abaikan
+        }
+    }
+
+    private fun triggerFocusOnFace(centerX: Float, centerY: Float) {
+        val cam = camera ?: return
+        if (centerX < 0f || centerY < 0f) return
+        try {
+            val w = previewView.width
+            val h = previewView.height
+            if (w <= 0 || h <= 0) return
+            val factory = previewView.meteringPointFactory
+            val point = factory.createPoint(w * centerX, h * centerY)
+            val action = FocusMeteringAction.Builder(
+                point,
+                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+            ).setAutoCancelDuration(3, TimeUnit.SECONDS).build()
+            cam.cameraControl.startFocusAndMetering(action)
+        } catch (_: Exception) {
+            // abaikan
+        }
+    }
+
+    // ================= Flash =================
+
+    private fun applyFlashMode() {
+        val cam = camera ?: return
+        if (!cam.cameraInfo.hasFlashUnit()) return
+        when (settingsManager.flashMode) {
+            SettingsManager.FLASH_ON -> cam.cameraControl.enableTorch(true)
+            SettingsManager.FLASH_OFF -> cam.cameraControl.enableTorch(false)
+            else -> cam.cameraControl.enableTorch(false)
+        }
+    }
+
+    private fun updateTorchForBrightness(luminance: Float) {
+        if (settingsManager.flashMode != SettingsManager.FLASH_AUTO) return
+        val cam = camera ?: return
+        if (!cam.cameraInfo.hasFlashUnit()) return
+        runOnUiThread {
+            cam.cameraControl.enableTorch(luminance < DARK_LUMINANCE)
+        }
+    }
+
+    // ================= Hasil analisis =================
+
+    private fun handleColorResult(result: ColorAnalyzer.ColorResult) {
+        val msg = "Warna ${result.name}"
+        runOnUiThread { statusText.text = "$msg (${result.hex})" }
+        speakThrottled(msg)
+        updateTorchForBrightness(result.luminance)
+    }
+
+    private fun handleFaceResult(result: FaceAnalyzer.FaceResult) {
+        val msg = buildFaceMessage(result)
+        runOnUiThread { statusText.text = msg }
+        speakThrottled(msg)
+        updateTorchForBrightness(result.luminance)
+
+        // Fokus tambahan saat wajah terdeteksi
+        if (result.count > 0) {
+            triggerFocusOnFace(result.faceCenterX, result.faceCenterY)
+        }
+
+        if (!settingsManager.autoCaptureFace) return
+
+        when (settingsManager.faceCaptureMode) {
+            SettingsManager.CAPTURE_ONCE -> handleSmartCapture(result)
+            else -> handleRepeatCapture(result)
+        }
+    }
+
+    private fun handleSmartCapture(result: FaceAnalyzer.FaceResult) {
+        // 1) Simpan bitmap bila datang dari permintaan sebelumnya
+        if (result.faceBitmap != null) {
+            saveFacePhoto(result.faceBitmap)
+            lastCapturedFaceX = result.faceCenterX
+            lastCapturedFaceY = result.faceCenterY
+            hasCaptured = true
+            faceLostTime = 0L
+            return
+        }
+
+        // 2) Tidak ada wajah → reset setelah wajah hilang >1,5 detik
+        if (result.count == 0) {
+            if (hasCaptured) {
+                val now = System.currentTimeMillis()
+                if (faceLostTime == 0L) {
+                    faceLostTime = now
+                } else if (now - faceLostTime > FACE_LOST_RESET_MS) {
+                    hasCaptured = false
+                    faceLostTime = 0L
+                }
+            }
+            return
+        }
+
+        // 3) Ada wajah
+        faceLostTime = 0L
+
+        if (!hasCaptured) {
+            faceAnalyzer?.captureNextFrame = true
+        } else if (result.faceCenterX >= 0f && result.faceCenterY >= 0f) {
+            val dx = result.faceCenterX - lastCapturedFaceX
+            val dy = result.faceCenterY - lastCapturedFaceY
+            val dist = sqrt(dx * dx + dy * dy)
+            if (dist > MOVEMENT_THRESHOLD) {
+                hasCaptured = false
+                faceAnalyzer?.captureNextFrame = true
+            }
+        }
+    }
+
+    private fun handleRepeatCapture(result: FaceAnalyzer.FaceResult) {
+        if (result.faceBitmap != null) {
+            saveFacePhoto(result.faceBitmap)
+            return
+        }
+        if (result.count == 0) return
+        val now = System.currentTimeMillis()
+        if (now - lastCaptureTime >= CAPTURE_INTERVAL_MS) {
+            lastCaptureTime = now
+            faceAnalyzer?.captureNextFrame = true
+        }
+    }
+
+    private fun buildFaceMessage(result: FaceAnalyzer.FaceResult): String {
+        if (result.count == 0) return "Tidak ada wajah"
+        val sb = StringBuilder()
+        sb.append("${result.count} wajah terdeteksi")
+        if (result.smiling) sb.append(", tersenyum")
+        if (!result.eyesOpen) sb.append(", mata tertutup")
+        return sb.toString()
+    }
+
+    // ================= Penyimpanan foto =================
+
+    private fun saveFacePhoto(bitmap: Bitmap) {
+        try {
+            val scaled = scaleBitmapToMax(bitmap, settingsManager.imageSize)
+
+            val ext: String
+            val compressFormat: Bitmap.CompressFormat
+            val quality: Int
+            when (settingsManager.imageFormat) {
+                SettingsManager.FORMAT_PNG -> {
+                    ext = "png"
+                    compressFormat = Bitmap.CompressFormat.PNG
+                    quality = 100
+                }
+                SettingsManager.FORMAT_WEBP -> {
+                    ext = "webp"
+                    compressFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        Bitmap.CompressFormat.WEBP_LOSSY
+                    } else {
+                        @Suppress("DEPRECATION")
+                        Bitmap.CompressFormat.WEBP
+                    }
+                    quality = 90
+                }
+                else -> {
+                    ext = "jpg"
+                    compressFormat = Bitmap.CompressFormat.JPEG
+                    quality = 90
+                }
+            }
+
+            val baseDir = getExternalFilesDir(Environment.DIRECTORY_PICTURES)
+            val dir = File(baseDir, "SmartVision")
+            if (!dir.exists()) dir.mkdirs()
+            val file = File(dir, "face_${System.currentTimeMillis()}.$ext")
+            FileOutputStream(file).use { out ->
+                scaled.compress(compressFormat, quality, out)
+            }
+
+            runOnUiThread {
+                statusText.text = getString(R.string.face_captured) + " — " + file.name
+            }
+            speechManager.speak(getString(R.string.face_captured))
+        } catch (_: Exception) {
+            runOnUiThread {
+                statusText.text = getString(R.string.face_capture_failed)
+            }
+            speechManager.speak(getString(R.string.face_capture_failed))
+        }
+    }
+
+    private fun scaleBitmapToMax(source: Bitmap, maxSide: Int): Bitmap {
+        val w = source.width
+        val h = source.height
+        if (w <= maxSide && h <= maxSide) return source
+        val scale = maxSide.toFloat() / maxOf(w, h)
+        val newW = (w * scale).toInt().coerceAtLeast(1)
+        val newH = (h * scale).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(source, newW, newH, true)
+    }
+
+    // ================= Utilitas =================
+
+    @Synchronized
+    private fun speakThrottled(text: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastSpeakTime < SPEAK_INTERVAL_MS) return
+        lastSpeakTime = now
+        speechManager.speak(text)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        focusHandler.removeCallbacks(focusRunnable)
+        cameraExecutor.shutdown()
+        speechManager.shutdown()
+    }
+}

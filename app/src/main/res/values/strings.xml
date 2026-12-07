@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Smart Vision</string>
+    <string name="app_tagline">Asisten visual untuk tunanetra</string>
+
+    <string name="menu_color">Deteksi Warna</string>
+    <string name="menu_face">Deteksi Wajah</string>
+    <string name="menu_settings">Pengaturan</string>
+
+    <string name="camera_permission_required">Izin kamera diperlukan</string>
+    <string name="btn_back">Kembali</string>
+    <string name="mode_color">Mode: Deteksi Warna</string>
+    <string name="mode_face">Mode: Deteksi Wajah</string>
+    <string name="loading">Memuat…</string>
+
+    <string name="settings_title">Pengaturan</string>
+
+    <string name="settings_camera_label">Pilih Kamera</string>
+    <string name="camera_back">Kamera Belakang</string>
+    <string name="camera_front">Kamera Depan</string>
+    <string name="camera_both">Keduanya (belakang + depan)</string>
+    <string name="camera_both_hint">Aplikasi mencoba memakai kamera belakang terlebih dahulu. Jika perangkat tidak mendukung kamera belakang, otomatis memakai kamera depan.</string>
+
+    <string name="settings_flash_label">Mode Flash</string>
+    <string name="flash_off">Nonaktif</string>
+    <string name="flash_on">Aktif</string>
+    <string name="flash_auto">Otomatis (saat gelap)</string>
+    <string name="flash_hint">Otomatis menyalakan flash hanya ketika frame terdeteksi gelap.</string>
+
+    <string name="settings_autocapture_label">Foto Otomatis Wajah</string>
+    <string name="autocapture_on">Aktif — simpan foto wajah terdeteksi</string>
+    <string name="autocapture_off">Nonaktif</string>
+    <string name="autocapture_hint">Berlaku pada mode Deteksi Wajah. Foto disimpan ke folder Pictures/SmartVision.</string>
+
+    <string name="settings_format_label">Format Gambar</string>
+    <string name="format_jpg">JPG — hemat ruang</string>
+    <string name="format_png">PNG — tanpa kompresi (besar)</string>
+    <string name="format_webp">WEBP — modern, paling hemat</string>
+    <string name="format_hint">Format penyimpanan foto wajah otomatis.</string>
+
+    <string name="settings_size_label">Ukuran Maksimum Foto</string>
+    <string name="size_hint">Sisi terpanjang foto akan diperkecil hingga ukuran ini. Rasio aspek dipertahankan. Rentang 1200–6000 piksel.</string>
+
+    <string name="settings_capture_mode_label">Mode Foto Wajah</string>
+    <string name="capture_mode_once">Sekali per posisi (pintar)</string>
+    <string name="capture_mode_repeat">Berulang otomatis</string>
+    <string name="capture_hint">Sekali per posisi: foto diambil satu kali, lalu potret ulang hanya jika wajah berpindah tempat atau hilang lalu muncul lagi. Berulang: foto tiap ±5 detik selama wajah terdeteksi.</string>
+
+    <string name="face_captured">Foto wajah disimpan</string>
+    <string name="face_capture_failed">Gagal menyimpan foto</string>
+
+    <string name="flash_indicator_off">Flash: Nonaktif</string>
+    <string name="flash_indicator_on">Flash: Aktif</string>
+    <string name="flash_indicator_auto">Flash: Otomatis</string>
+</resources>
