@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Nomor versi naik otomatis: workflow GitHub Actions mengisi
+// PLA_VERSION_CODE = 10000 + nomor run dan PLA_VERSION_NAME = 1.2.<nomor run>.
+// Tanpa env dipakai nilai katalog terakhir (versionCode 5 / 1.2.0).
+val plaVersionCode = System.getenv("PLA_VERSION_CODE")?.toIntOrNull() ?: 5
+val plaVersionName = System.getenv("PLA_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.2.0"
+
 android {
     namespace = "com.pla.smartvision"
     compileSdk = 34
@@ -11,12 +17,25 @@ android {
         applicationId = "com.pla.smartvision"
         minSdk = 24
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.2.0"
+        versionCode = plaVersionCode
+        versionName = plaVersionName
+    }
+
+    signingConfigs {
+        create("plaRelease") {
+            val keystorePath = System.getenv("PLA_KEYSTORE_FILE")
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("PLA_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("PLA_KEY_ALIAS")
+                keyPassword = System.getenv("PLA_KEY_PASSWORD") ?: System.getenv("PLA_KEYSTORE_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("plaRelease")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
