@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.widget.Button
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,7 +34,10 @@ class CameraActivity : AppCompatActivity() {
         const val EXTRA_MODE = "mode"
         const val MODE_COLOR = "color"
         const val MODE_FACE = "face"
+        const val MODE_MONEY = "money"
         private const val SPEAK_INTERVAL_MS = 3000L
+        private const val NOT_READ_INTERVAL_MS = 5000L
+        private const val MONEY_KEEP_MS = 3000L
         private const val CAPTURE_INTERVAL_MS = 5000L
         private const val DARK_LUMINANCE = 0.3f
         private const val MOVEMENT_THRESHOLD = 0.18f
@@ -44,6 +48,7 @@ class CameraActivity : AppCompatActivity() {
     private lateinit var previewView: PreviewView
     private lateinit var statusText: TextView
     private lateinit var flashStatusText: TextView
+    private lateinit var moneyNoteText: TextView
     private lateinit var speechManager: SpeechManager
     private lateinit var settingsManager: SettingsManager
     private lateinit var cameraExecutor: ExecutorService
@@ -51,9 +56,12 @@ class CameraActivity : AppCompatActivity() {
     private var mode: String = MODE_COLOR
     private var lastSpeakTime = 0L
     private var lastCaptureTime = 0L
+    private var lastMoneyReadTime = 0L
+    private var lastNotReadSpeakTime = 0L
 
     private var camera: Camera? = null
     private var faceAnalyzer: FaceAnalyzer? = null
+    private var moneyAnalyzer: MoneyAnalyzer? = null
 
     // Logika "sekali per posisi"
     private var hasCaptured = false
@@ -89,17 +97,21 @@ class CameraActivity : AppCompatActivity() {
         previewView = findViewById(R.id.previewView)
         statusText = findViewById(R.id.statusText)
         flashStatusText = findViewById(R.id.flashStatusText)
+        moneyNoteText = findViewById(R.id.moneyNoteText)
         speechManager = SpeechManager(this)
         settingsManager = SettingsManager(this)
         cameraExecutor = Executors.newSingleThreadExecutor()
         focusHandler = Handler(Looper.getMainLooper())
 
         mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_COLOR
-        statusText.text = if (mode == MODE_COLOR) {
-            getString(R.string.mode_color)
-        } else {
-            getString(R.string.mode_face)
+        statusText.text = when (mode) {
+            MODE_COLOR -> getString(R.string.mode_color)
+            MODE_FACE -> getString(R.string.mode_face)
+            else -> getString(R.string.mode_money)
         }
+        // Batas jujur mode Cek Uang, satu baris pendek di layar.
+        moneyNoteText.visibility =
+            if (mode == MODE_MONEY) View.VISIBLE else View.GONE
 
         updateFlashIndicator()
         findViewById<Button>(R.id.btnBack).setOnClickListener { finish() }
@@ -136,14 +148,22 @@ class CameraActivity : AppCompatActivity() {
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
 
-                if (mode == MODE_COLOR) {
-                    analysis.setAnalyzer(cameraExecutor, ColorAnalyzer { result ->
-                        handleColorResult(result)
-                    })
-                } else {
-                    val fa = FaceAnalyzer { result -> handleFaceResult(result) }
-                    faceAnalyzer = fa
-                    analysis.setAnalyzer(cameraExecutor, fa)
+                when (mode) {
+                    MODE_COLOR -> {
+                        analysis.setAnalyzer(cameraExecutor, ColorAnalyzer { result ->
+                            handleColorResult(result)
+                        })
+                    }
+                    MODE_FACE -> {
+                        val fa = FaceAnalyzer { result -> handleFaceResult(result) }
+                        faceAnalyzer = fa
+                        analysis.setAnalyzer(cameraExecutor, fa)
+                    }
+                    else -> {
+                        val ma = MoneyAnalyzer { result -> handleMoneyResult(result) }
+                        moneyAnalyzer = ma
+                        analysis.setAnalyzer(cameraExecutor, ma)
+                    }
                 }
 
                 provider.unbindAll()
@@ -261,6 +281,28 @@ class CameraActivity : AppCompatActivity() {
         runOnUiThread { statusText.text = "$msg (${result.hex})" }
         speakThrottled(msg)
         updateTorchForBrightness(result.luminance)
+    }
+
+    private fun handleMoneyResult(result: MoneyAnalyzer.MoneyResult) {
+        if (result.amount != null) {
+            lastMoneyReadTime = System.currentTimeMillis()
+            val msg = result.spoken
+            runOnUiThread { statusText.text = msg }
+            speakThrottled(msg)
+            return
+        }
+        // Belum terbaca: jangan mengarang. Layar tetap menunjukkan
+        // nominal terakhir selama 3 detik, sesudah itu tampilkan
+        // "belum terbaca". Ucapan "belum terbaca" paling cepat
+        // tiap 5 detik.
+        val now = System.currentTimeMillis()
+        if (now - lastMoneyReadTime > MONEY_KEEP_MS) {
+            runOnUiThread { statusText.text = getString(R.string.money_not_read) }
+        }
+        if (now - lastNotReadSpeakTime >= NOT_READ_INTERVAL_MS) {
+            lastNotReadSpeakTime = now
+            speechManager.speak(getString(R.string.money_not_read))
+        }
     }
 
     private fun handleFaceResult(result: FaceAnalyzer.FaceResult) {
@@ -421,6 +463,7 @@ class CameraActivity : AppCompatActivity() {
         super.onDestroy()
         focusHandler.removeCallbacks(focusRunnable)
         cameraExecutor.shutdown()
+        moneyAnalyzer?.close()
         speechManager.shutdown()
     }
 }

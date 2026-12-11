@@ -5,12 +5,16 @@
 
     <string name="menu_color">Deteksi Warna</string>
     <string name="menu_face">Deteksi Wajah</string>
+    <string name="menu_money">Cek Uang</string>
     <string name="menu_settings">Pengaturan</string>
 
     <string name="camera_permission_required">Izin kamera diperlukan</string>
     <string name="btn_back">Kembali</string>
     <string name="mode_color">Mode: Deteksi Warna</string>
     <string name="mode_face">Mode: Deteksi Wajah</string>
+    <string name="mode_money">Mode: Cek Uang</string>
+    <string name="money_not_read">Belum terbaca, arahkan kamera ke angka pada uangnya.</string>
+    <string name="money_note">Fitur ini membaca angka yang tercetak, bukan memeriksa keaslian uang.</string>
     <string name="loading">Memuat…</string>
 
     <string name="settings_title">Pengaturan</string>

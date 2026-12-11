@@ -25,6 +25,13 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        findViewById<Button>(R.id.btnMoney).setOnClickListener {
+            startActivity(
+                Intent(this, CameraActivity::class.java)
+                    .putExtra(CameraActivity.EXTRA_MODE, CameraActivity.MODE_MONEY)
+            )
+        }
+
         findViewById<Button>(R.id.btnSettings).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }

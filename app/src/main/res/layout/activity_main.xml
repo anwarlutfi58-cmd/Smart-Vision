@@ -40,6 +40,14 @@
         android:textSize="18sp" />
 
     <Button
+        android:id="@+id/btnMoney"
+        android:layout_width="match_parent"
+        android:layout_height="64dp"
+        android:layout_marginTop="16dp"
+        android:text="@string/menu_money"
+        android:textSize="18sp" />
+
+    <Button
         android:id="@+id/btnSettings"
         android:layout_width="match_parent"
         android:layout_height="64dp"
