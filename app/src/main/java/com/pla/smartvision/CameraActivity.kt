@@ -1,6 +1,7 @@
 package com.pla.smartvision
 
 import android.Manifest
+import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
@@ -8,6 +9,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.view.View
 import android.widget.Button
 import android.widget.TextView
@@ -58,6 +60,9 @@ class CameraActivity : AppCompatActivity() {
     private var lastCaptureTime = 0L
     private var lastMoneyReadTime = 0L
     private var lastNotReadSpeakTime = 0L
+    private var lastSpokenColor: String? = null
+    private var pendingColor: String? = null
+    private var pendingColorCount = 0
 
     private var camera: Camera? = null
     private var faceAnalyzer: FaceAnalyzer? = null
@@ -277,10 +282,29 @@ class CameraActivity : AppCompatActivity() {
     // ================= Hasil analisis =================
 
     private fun handleColorResult(result: ColorAnalyzer.ColorResult) {
-        val msg = "Warna ${result.name}"
-        runOnUiThread { statusText.text = "$msg (${result.hex})" }
-        speakThrottled(msg)
+        // Teks di layar selalu diperbarui; suara hanya bila warna
+        // berubah dan nama yang sama bertahan 2 laporan berurutan.
+        // Warna yang tidak berubah tidak diucapkan berulang.
+        runOnUiThread { statusText.text = "Warna ${result.name} (${result.hex})" }
         updateTorchForBrightness(result.luminance)
+        val name = result.name
+        if (name == lastSpokenColor) {
+            pendingColor = null
+            pendingColorCount = 0
+            return
+        }
+        if (name == pendingColor) {
+            pendingColorCount++
+        } else {
+            pendingColor = name
+            pendingColorCount = 1
+        }
+        if (pendingColorCount >= 2) {
+            lastSpokenColor = name
+            pendingColor = null
+            pendingColorCount = 0
+            speechManager.speak("Warna ${name.lowercase()}.")
+        }
     }
 
     private fun handleMoneyResult(result: MoneyAnalyzer.MoneyResult) {
@@ -394,16 +418,19 @@ class CameraActivity : AppCompatActivity() {
             val scaled = scaleBitmapToMax(bitmap, settingsManager.imageSize)
 
             val ext: String
+            val mimeType: String
             val compressFormat: Bitmap.CompressFormat
             val quality: Int
             when (settingsManager.imageFormat) {
                 SettingsManager.FORMAT_PNG -> {
                     ext = "png"
+                    mimeType = "image/png"
                     compressFormat = Bitmap.CompressFormat.PNG
                     quality = 100
                 }
                 SettingsManager.FORMAT_WEBP -> {
                     ext = "webp"
+                    mimeType = "image/webp"
                     compressFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         Bitmap.CompressFormat.WEBP_LOSSY
                     } else {
@@ -414,21 +441,19 @@ class CameraActivity : AppCompatActivity() {
                 }
                 else -> {
                     ext = "jpg"
+                    mimeType = "image/jpeg"
                     compressFormat = Bitmap.CompressFormat.JPEG
                     quality = 90
                 }
             }
 
-            val baseDir = getExternalFilesDir(Environment.DIRECTORY_PICTURES)
-            val dir = File(baseDir, "SmartVision")
-            if (!dir.exists()) dir.mkdirs()
-            val file = File(dir, "face_${System.currentTimeMillis()}.$ext")
-            FileOutputStream(file).use { out ->
-                scaled.compress(compressFormat, quality, out)
-            }
+            val fileName = "face_${System.currentTimeMillis()}.$ext"
+            val savedName = saveBitmapToPublicPictures(
+                scaled, fileName, mimeType, compressFormat, quality
+            ) ?: throw IllegalStateException("gagal menyimpan foto")
 
             runOnUiThread {
-                statusText.text = getString(R.string.face_captured) + " — " + file.name
+                statusText.text = getString(R.string.face_captured) + " — " + savedName
             }
             speechManager.speak(getString(R.string.face_captured))
         } catch (_: Exception) {
@@ -436,6 +461,74 @@ class CameraActivity : AppCompatActivity() {
                 statusText.text = getString(R.string.face_capture_failed)
             }
             speechManager.speak(getString(R.string.face_capture_failed))
+        }
+    }
+
+    /**
+     * Menyimpan foto ke folder publik Pictures/PLA Mata Netra
+     * supaya langsung muncul di Galeri dan tidak hilang walau
+     * aplikasi dihapus. Android 10 ke atas memakai MediaStore
+     * (RELATIVE_PATH + IS_PENDING); Android 9 ke bawah memakai
+     * folder publik lama. Tidak lagi memakai getExternalFilesDir,
+     * yang menyimpan di dalam folder Android.
+     * Mengembalikan nama berkas bila berhasil, null bila gagal.
+     */
+    private fun saveBitmapToPublicPictures(
+        bitmap: Bitmap,
+        fileName: String,
+        mimeType: String,
+        format: Bitmap.CompressFormat,
+        quality: Int
+    ): String? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/PLA Mata Netra")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
+            ) ?: return null
+            try {
+                val stream = contentResolver.openOutputStream(uri)
+                if (stream == null) {
+                    contentResolver.delete(uri, null, null)
+                    return null
+                }
+                val ok = stream.use { bitmap.compress(format, quality, it) }
+                if (!ok) {
+                    contentResolver.delete(uri, null, null)
+                    return null
+                }
+                val done = ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }
+                contentResolver.update(uri, done, null, null)
+                return fileName
+            } catch (_: Exception) {
+                try {
+                    contentResolver.delete(uri, null, null)
+                } catch (_: Exception) {
+                    // abaikan
+                }
+                return null
+            }
+        }
+        @Suppress("DEPRECATION")
+        val dir = File(
+            Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_PICTURES
+            ),
+            "PLA Mata Netra"
+        )
+        if (!dir.exists() && !dir.mkdirs()) return null
+        val file = File(dir, fileName)
+        return try {
+            FileOutputStream(file).use { bitmap.compress(format, quality, it) }
+            fileName
+        } catch (_: Exception) {
+            null
         }
     }
 

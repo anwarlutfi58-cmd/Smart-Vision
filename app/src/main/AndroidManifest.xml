@@ -5,6 +5,12 @@
         android:name="android.hardware.camera"
         android:required="true" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Hanya untuk Android 9 ke bawah: menyimpan foto wajah ke
+         folder publik Pictures/PLA Mata Netra. Android 10 ke atas
+         memakai MediaStore dan tidak butuh izin ini. -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <application
         android:allowBackup="true"

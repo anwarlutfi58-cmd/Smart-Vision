@@ -4,9 +4,17 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 
 /**
- * Menganalisis rata-rata warna di area tengah frame,
- * lalu mengklasifikasikan ke nama warna sederhana.
+ * Menentukan warna DOMINAN di area tengah frame, bukan rata-rata:
+ * warna yang paling banyak muncul di kotak tengah itulah yang
+ * diucapkan, supaya hasil rata-rata dua warna tidak menjadi
+ * warna yang sebenarnya tidak ada di benda itu.
  * Sekaligus menghitung luminance untuk mode flash otomatis.
+ *
+ * Nama warna memakai bahasa Indonesia sehari-hari, dengan
+ * peningkat kecerahan dari nilai V/S: "muda", "tua", "terang".
+ * Warna gelap tetap disebut warnanya ("Merah gelap"), bukan
+ * cuma "Gelap". "Gelap" sendiri hanya untuk warna yang memang
+ * tidak bisa dikenali.
  */
 class ColorAnalyzer(
     private val onResult: (ColorResult) -> Unit
@@ -34,9 +42,9 @@ class ColorAnalyzer(
             val cy = bitmap.height / 2
             val half = minOf(bitmap.width, bitmap.height) / 5
 
-            var rSum = 0L
-            var gSum = 0L
-            var bSum = 0L
+            val counts = LinkedHashMap<String, Int>()
+            val sums = HashMap<String, LongArray>()
+            var lumSum = 0.0
             var count = 0L
 
             var x = cx - half
@@ -45,9 +53,17 @@ class ColorAnalyzer(
                 while (y <= cy + half) {
                     if (x in 0 until bitmap.width && y in 0 until bitmap.height) {
                         val p = bitmap.getPixel(x, y)
-                        rSum += (p shr 16) and 0xFF
-                        gSum += (p shr 8) and 0xFF
-                        bSum += p and 0xFF
+                        val r = (p shr 16) and 0xFF
+                        val g = (p shr 8) and 0xFF
+                        val b = p and 0xFF
+                        val name = classify(r, g, b)
+                        counts[name] = (counts[name] ?: 0) + 1
+                        val sum = sums.getOrPut(name) { longArrayOf(0, 0, 0, 0) }
+                        sum[0] += r
+                        sum[1] += g
+                        sum[2] += b
+                        sum[3]++
+                        lumSum += 0.299 * r + 0.587 * g + 0.114 * b
                         count++
                     }
                     y += 6
@@ -57,16 +73,18 @@ class ColorAnalyzer(
 
             if (count == 0L) return
 
-            val r = (rSum / count).toInt()
-            val g = (gSum / count).toInt()
-            val b = (bSum / count).toInt()
-            val name = classify(r, g, b)
-            val luminance = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+            val dominant = counts.maxByOrNull { it.value }?.key ?: return
+            val sum = sums[dominant] ?: return
+            val n = sum[3]
+            val r = (sum[0] / n).toInt()
+            val g = (sum[1] / n).toInt()
+            val b = (sum[2] / n).toInt()
+            val luminance = (lumSum / count / 255.0).toFloat()
 
             lastReportTime = now
             onResult(
                 ColorResult(
-                    name,
+                    dominant,
                     String.format("#%02X%02X%02X", r, g, b),
                     r, g, b,
                     luminance
@@ -82,21 +100,38 @@ class ColorAnalyzer(
     private fun classify(r: Int, g: Int, b: Int): String {
         val hsv = FloatArray(3)
         android.graphics.Color.RGBToHSV(r, g, b, hsv)
-        val h = hsv[0]; val s = hsv[1]; val v = hsv[2]
-        return when {
-            v < 0.12f -> "Hitam"
-            s < 0.12f && v > 0.85f -> "Putih"
-            s < 0.18f -> "Abu-abu"
-            v < 0.30f -> "Gelap"
+        val h = hsv[0]
+        val s = hsv[1]
+        val v = hsv[2]
+
+        // Hitam, putih, abu-abu, krem, dan coklat didahulukan.
+        if (v < 0.12f) return "Hitam"
+        if (s < 0.12f) return if (v > 0.85f) "Putih" else "Abu-abu"
+        if (s < 0.35f && v > 0.88f && h in 25f..65f) return "Krem"
+        if (h in 10f..40f && s in 0.25f..0.75f && v in 0.20f..0.60f) return "Coklat"
+
+        val base = when {
             h < 15f || h >= 345f -> "Merah"
             h < 40f -> "Oranye"
-            h < 65f -> "Kuning"
+            h < 50f -> if (s > 0.4f && v > 0.55f) "Emas" else "Kuning"
+            h < 70f -> "Kuning"
             h < 150f -> "Hijau"
-            h < 190f -> "Cyan"
+            h < 190f -> "Toska"
             h < 250f -> "Biru"
             h < 290f -> "Ungu"
-            h < 345f -> "Pink"
-            else -> "Tidak diketahui"
+            else -> "Merah muda"
         }
+        // "Merah muda" sudah terang dengan sendirinya.
+        if (base == "Merah muda") return base
+        val modifier = when {
+            v < 0.30f -> "gelap"
+            s > 0.65f && v > 0.70f -> "terang"
+            v > 0.80f && s < 0.55f -> "muda"
+            v < 0.55f -> "tua"
+            else -> ""
+        }
+        if (modifier.isEmpty()) return base
+        if (base == "Emas" && modifier == "muda") return base
+        return "$base $modifier"
     }
 }

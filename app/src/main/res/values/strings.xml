@@ -34,7 +34,7 @@
     <string name="settings_autocapture_label">Foto Otomatis Wajah</string>
     <string name="autocapture_on">Aktif — simpan foto wajah terdeteksi</string>
     <string name="autocapture_off">Nonaktif</string>
-    <string name="autocapture_hint">Berlaku pada mode Deteksi Wajah. Foto disimpan ke folder Pictures/SmartVision.</string>
+    <string name="autocapture_hint">Berlaku pada mode Deteksi Wajah. Foto disimpan ke folder Pictures/PLA Mata Netra dan langsung muncul di Galeri.</string>
 
     <string name="settings_format_label">Format Gambar</string>
     <string name="format_jpg">JPG — hemat ruang</string>
