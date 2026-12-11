@@ -59,10 +59,10 @@ class ColorAnalyzer(
                         val name = classify(r, g, b)
                         counts[name] = (counts[name] ?: 0) + 1
                         val sum = sums.getOrPut(name) { longArrayOf(0, 0, 0, 0) }
-                        sum[0] += r
-                        sum[1] += g
-                        sum[2] += b
-                        sum[3]++
+                        sum.set(0, sum.get(0) + r)
+                        sum.set(1, sum.get(1) + g)
+                        sum.set(2, sum.get(2) + b)
+                        sum.set(3, sum.get(3) + 1)
                         lumSum += 0.299 * r + 0.587 * g + 0.114 * b
                         count++
                     }
