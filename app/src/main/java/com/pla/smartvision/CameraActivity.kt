@@ -167,7 +167,7 @@ class CameraActivity : AppCompatActivity() {
                         analysis.setAnalyzer(cameraExecutor, fa)
                     }
                     else -> {
-                        val ma = MoneyAnalyzer { result -> handleMoneyResult(result) }
+                        val ma = MoneyAnalyzer(this) { result -> handleMoneyResult(result) }
                         moneyAnalyzer = ma
                         analysis.setAnalyzer(cameraExecutor, ma)
                     }
@@ -313,9 +313,9 @@ class CameraActivity : AppCompatActivity() {
         val now = System.currentTimeMillis()
         updateTorchForBrightness(result.luminance)
         if (result.amount != null) {
-            // Nominal terkonfirmasi OCR: ucapkan hanya bila BERUBAH
-            // (atau pertama kali), supaya nominal yang sama tidak
-            // diulang-ulang selama uang dipegang.
+            // Nominal terkonfirmasi model gambar: ucapkan hanya bila
+            // BERUBAH (atau pertama kali), supaya nominal yang sama
+            // tidak diulang-ulang selama uang dipegang.
             val msg = result.spoken
             runOnUiThread { statusText.text = msg }
             if (result.amount != lastSpokenAmount) {
@@ -325,13 +325,16 @@ class CameraActivity : AppCompatActivity() {
             }
             return
         }
-        // Belum terkonfirmasi: tampilkan panduan di layar selalu,
-        // ucapkan hanya bila panduan BERUBAH dan sudah lewat
-        // 4 detik sejak panduan terakhir diucapkan.
+        // Belum terkonfirmasi: tampilkan "belum terbaca" di layar
+        // selalu; ucapkan bila panduannya BERUBAH (dan sudah lewat
+        // 4 detik), atau bila panduan yang sama sudah lewat 5 detik
+        // sejak terakhir diucapkan — supaya pengguna yang tidak
+        // mendengar tetap diingatkan sesekali, tapi tidak berisik.
         val guide = result.guidance
         runOnUiThread { statusText.text = guide }
-        if (guide.isNotEmpty() && guide != lastGuidanceSpoken &&
-            now - lastGuidanceSpeakTime >= GUIDANCE_INTERVAL_MS
+        val timeSince = now - lastGuidanceSpeakTime
+        if (guide.isNotEmpty() && timeSince >= GUIDANCE_INTERVAL_MS &&
+            (guide != lastGuidanceSpoken || timeSince >= 5000)
         ) {
             lastGuidanceSpoken = guide
             lastGuidanceSpeakTime = now

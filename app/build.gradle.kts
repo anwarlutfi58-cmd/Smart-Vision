@@ -72,4 +72,6 @@ dependencies {
 
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    // Cek Uang profesional: pengenal gambar uang (model TFLite di assets).
+    implementation("org.tensorflow:tensorflow-lite:2.14.0")
 }

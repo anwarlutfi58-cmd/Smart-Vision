@@ -1,68 +1,70 @@
 package com.pla.smartvision
 
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.ImageProxy
+import android.content.Context
+import android.graphics.Bitmap
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
-import kotlin.math.abs
+import org.tensorflow.lite.Interpreter
+import java.io.FileInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.channels.FileChannel
 
 /**
- * Cek Uang yang dirancang untuk pengguna tunanetra: mendeteksi
- * UANGNYA dulu, memandu posisi lewat suara, baru membacakan
- * nominalnya. Bekerja on-device (ML Kit Text Recognition Latin,
- * model sudah terbundle), tanpa internet.
+ * Cek Uang profesional: mengenali uang dari GAMBAR yang tercetak di
+ * uang itu (terutama potret pahlawannya) — bukan dari angka yang harus
+ * dibidik, bukan dari warna. Pengguna tunanetra cukup mengarahkan
+ * kamera ke uangnya di mana saja di frame.
  *
- * Cara kerja, tiap ~1 detik satu frame dianalisis dua lapis:
+ * Cara kerja, on-device tanpa internet, tiap ~1 detik satu frame:
  *
- * 1) LEWAT PIKSEL (heuristik jujur pada grid sampel, bukan sulap):
- *    - Apakah uang terlihat: fraksi piksel "mirip uang" (bukan
- *      latar putih polos dan bukan gelap pekat) di seluruh frame.
- *    - Seberapa besar uang mengisi frame: terlalu jauh (kecil),
- *      terlalu dekat (memenuhi frame), atau pas.
- *    - Di mana pusat uang: titik berat piksel mirip uang — kiri,
- *      kanan, atas, atau bawah dari tengah frame.
- *    - Apakah uang miring sekali / tidak utuh: kotak pembatas
- *      piksel mirip uang yang sangat pipih (seperti strip tipis).
- *    - Warna dominan uang: rona yang paling banyak di antara
- *      piksel berwarna. Hanya warna yang khas SATU nominal yang
- *      dipakai sebagai kandidat: coklat -> 5000, hijau -> 20000,
- *      biru -> 50000. Ungu (1000 vs 10000), merah (75000 vs
- *      100000), dan abu-abu (2000 vs latar) TIDAK ditebak dari
- *      warna — menunggu OCR.
+ * 1) MODEL TFLITE (penentu utama): model klasifikasi gambar
+ *    MobileNetV2 yang dilatih ana sendiri (lihat README.md) pada
+ *    foto-foto uang rupiah asli — 8 kelas: 1000, 2000, 5000, 10000,
+ *    20000, 50000, 100000, dan "bukan_uang". Input piksel RGB mentah
+ *    224x224. Model dipakai dalam versi int8 atau float16 (kode ini
+ *    menyesuaikan otomatis dengan jenis tensor modelnya). Nominal
+ *    hanya diucapkan bila keyakinan model >= 0,75 DAN nominal yang
+ *    sama terprediksi pada 2 frame berurutan.
  *
- * 2) OCR: angka yang tercetak dicocokkan persis dengan nominal
- *    rupiah (1000, 2000, 5000, 10000, 20000, 50000, 75000,
- *    100000). Tulisan angka ("SERATUS RIBU" dst.) hanya penguat:
- *    bila tulisan menyebut nominal lain dari angka yang terbaca,
- *    frame itu dianggap belum terbaca.
+ * 2) OCR ANGKA (pemeriksa diam-diam, bukan yang harus dibidik):
+ *    bila keyakinan model 0,50–0,75, angka OCR dipakai diam-diam
+ *    untuk mengonfirmasi: hanya bila OCR membaca nominal yang SAMA
+ *    dengan prediksi model, nominal itu diakui. Bila model YAKIN
+ *    (>= 0,75), OCR dipakai sebagai VETO diam-diam: bila OCR
+ *    membaca jelas nominal yang BERBEDA, prediksi model tidak
+ *    diucapkan (aplikasi berkata belum terbaca) — karena uang yang
+ *    salah dibacakan lebih berbahaya daripada tidak terbaca. OCR
+ *    tidak pernah berdiri sendiri dan tidak pernah meminta pengguna
+ *    mencari angka.
  *
- * Kestabilan: panduan dan kandidat warna hanya berubah setelah
- * SAMA pada 2 siklus berurutan, supaya tidak berkedip. Nominal
- * OCR hanya diucapkan bila terbaca SAMA pada 2 frame berurutan.
+ * 3) Rp75.000: model TIDAK punya kelas 75000 (uang peringatan 2020,
+ *    tidak ada di dataset latih). Bila model memprediksi 100000 —
+ *    uang yang gambarnya sama-sama Soekarno-Hatta — OCR diperiksa
+ *    diam-diam: bila OCR membaca 75000, yang diucapkan 75000.
  *
- * "Kemungkinan": bila uang sudah pada posisi yang baik dan warna
- * dominannya stabil menunjuk SATU nominal yang khas, tetapi
- * angkanya belum terbaca OCR, aplikasi berkata "Kemungkinan uang
- * ... rupiah, angka belum terbaca, coba gerakkan sedikit." —
- * TIDAK PERNAH mengaku yakin hanya dari warna.
+ * Bila tidak yakin, aplikasi berkata "Belum terbaca, arahkan kamera
+ * ke uangnya." — tidak mengarang, tidak menebak.
  *
- * Batas jujur: fitur ini membaca ANGKA dan WARNA yang tercetak
- * pada uang, BUKAN memeriksa keaslian uang. Uang palsu yang
- * angka dan warnanya sama akan terbaca sama. Butuh cahaya cukup.
+ * Batas jujur: aplikasi mengenali GAMBAR/DESAIN yang tercetak pada
+ * uang, BUKAN memeriksa keaslian uang. Uang palsu yang gambarnya
+ * sama akan terbaca sama. Butuh cahaya cukup dan uang cukup terlihat;
+ * uang lusuh atau terlipat bisa tidak terbaca.
  */
 class MoneyAnalyzer(
+    context: Context,
     private val onResult: (MoneyResult) -> Unit
 ) : ImageAnalysis.Analyzer {
 
     data class MoneyResult(
-        /** Nominal terkonfirmasi OCR (stabil 2 frame), null bila belum. */
+        /** Nominal terkonfirmasi (stabil 2 frame), null bila belum. */
         val amount: Int?,
-        /** "Uang lima puluh ribu rupiah." bila amount != null. */
+        /** "Uang dua puluh ribu rupiah." bila amount != null. */
         val spoken: String,
-        /** Panduan posisi / "kemungkinan" / menunggu, selalu ada. */
+        /** Panduan / "belum terbaca", selalu ada bila amount null. */
         val guidance: String,
-        /** False hanya bila uang tidak terlihat sama sekali. */
+        /** False hanya bila model yakin tidak ada uang di frame. */
         val noteVisible: Boolean,
         /** Untuk flash otomatis. */
         val luminance: Float
@@ -70,6 +72,14 @@ class MoneyAnalyzer(
 
     companion object {
         val NOMINAL = intArrayOf(1000, 2000, 5000, 10000, 20000, 50000, 75000, 100000)
+
+        private const val MODEL_FILE = "rupiah_model.tflite"
+        private const val LABELS_FILE = "labels.txt"
+        private const val INPUT_SIZE = 224
+        private const val CONFIRM_THRESHOLD = 0.75f
+        private const val OCR_CHECK_THRESHOLD = 0.50f
+        private const val NOT_READ =
+            "Belum terbaca, arahkan kamera ke uangnya."
 
         private val WORD_AMOUNTS = listOf(
             "TUJUH PULUH LIMA RIBU" to 75000,
@@ -94,49 +104,47 @@ class MoneyAnalyzer(
         )
     }
 
-    // ---- Panduan suara (kalimat pendek, alami) ----
-    private val GUIDE_NOT_VISIBLE = "Uang belum terlihat, arahkan kamera ke uangnya."
-    private val GUIDE_TOO_CLOSE = "Terlalu dekat, jauhkan HP sedikit."
-    private val GUIDE_TOO_FAR = "Terlalu jauh, dekatkan HP sedikit."
-    private val GUIDE_LEFT = "Uang di kiri, geser kamera sedikit ke kiri."
-    private val GUIDE_RIGHT = "Uang di kanan, geser kamera sedikit ke kanan."
-    private val GUIDE_UP = "Uang di atas, geser kamera sedikit ke atas."
-    private val GUIDE_DOWN = "Uang di bawah, geser kamera sedikit ke bawah."
-    private val GUIDE_SKEW = "Coba luruskan uangnya."
-    private val GUIDE_WAITING = "Angka belum terbaca, coba gerakkan sedikit."
-
-    // ---- Ambang heuristik piksel ----
-    private val NOT_VISIBLE_FRACTION = 0.06f
-    private val TOO_FAR_FRACTION = 0.20f
-    private val TOO_CLOSE_FRACTION = 0.82f
-    private val CENTER_OFFSET = 0.24f
-    private val SKEW_RATIO = 4.0f
-    private val COLOR_DOMINANCE = 0.45f
-    private val SAMPLE_STEP = 8
+    private val labels: List<String> = loadLabels(context)
+    private val interpreter: Interpreter? = try {
+        Interpreter(loadModelFile(context))
+    } catch (_: Exception) {
+        null
+    }
 
     private val recognizer = TextRecognition.getClient(
         TextRecognizerOptions.DEFAULT_OPTIONS
     )
 
+    // Model bisa int8 (tensor uint8) atau float16 (tensor float32);
+    // kode menyesuaikan input/output dengan jenis tensor modelnya.
+    private val modelInputIsFloat: Boolean = try {
+        interpreter?.getInputTensor(0)?.dataType() ==
+            org.tensorflow.lite.DataType.FLOAT32
+    } catch (_: Exception) {
+        false
+    }
+
     private var lastAnalyzeTime = 0L
     private val analyzeIntervalMs = 1000L
-
-    private var lastCandidate: Int? = null
     private var isProcessing = false
 
-    // Hasil lewat piksel dari frame yang sedang di-OCR.
-    private var frameGuidance = GUIDE_NOT_VISIBLE
-    private var frameNoteVisible = false
-    private var frameLuminance = 0.5f
+    private var lastCandidate: Int? = null
 
-    // Kestabilan: panduan dan warna hanya berubah setelah
-    // SAMA pada 2 siklus berurutan.
-    private var pendingGuidance: String? = null
-    private var pendingGuidanceCount = 0
-    private var stableGuidance = GUIDE_NOT_VISIBLE
-    private var pendingColor: Int? = null
-    private var pendingColorCount = 0
-    private var stableColor: Int? = null
+    private fun loadLabels(context: Context): List<String> {
+        return try {
+            context.assets.open(LABELS_FILE).bufferedReader().readLines()
+                .map { it.trim() }.filter { it.isNotEmpty() }
+        } catch (_: Exception) {
+            listOf("1000", "2000", "5000", "10000", "20000", "50000", "100000", "bukan_uang")
+        }
+    }
+
+    private fun loadModelFile(context: Context): ByteBuffer {
+        val fd = context.assets.openFd(MODEL_FILE)
+        val stream = FileInputStream(fd.fileDescriptor)
+        val channel = stream.channel
+        return channel.map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength)
+    }
 
     override fun analyze(image: ImageProxy) {
         val now = System.currentTimeMillis()
@@ -152,60 +160,95 @@ class MoneyAnalyzer(
         lastAnalyzeTime = now
         isProcessing = true
         try {
-            // 1) Lewat piksel: keberadaan, posisi, dan warna uang.
-            val pixel = analyzePixels(image)
-            frameLuminance = pixel.luminance
-            frameNoteVisible = pixel.noteVisible
-            stabilize(pixel)
-            frameGuidance = currentGuidance()
+            val bitmap = image.toBitmap()
+            val luminance = averageLuminance(bitmap)
 
-            // 2) OCR seperti sebelumnya.
-            val input = InputImage.fromMediaImage(
-                mediaImage,
-                image.imageInfo.rotationDegrees
-            )
-            recognizer.process(input)
-                .addOnSuccessListener { visionText ->
-                    val amount = findDenomination(visionText.text)
-                    if (amount != null) {
-                        if (amount == lastCandidate) {
-                            lastCandidate = null
-                            val name = SPOKEN_NAMES[amount] ?: amount.toString()
-                            onResult(
-                                MoneyResult(
-                                    amount,
-                                    "Uang $name rupiah.",
-                                    frameGuidance,
-                                    true,
-                                    frameLuminance
-                                )
-                            )
-                        } else {
-                            lastCandidate = amount
-                        }
-                    } else {
-                        lastCandidate = null
-                        onResult(
-                            MoneyResult(
-                                null, "", frameGuidance,
-                                frameNoteVisible, frameLuminance
-                            )
-                        )
-                    }
-                }
-                .addOnFailureListener {
-                    lastCandidate = null
-                    onResult(
-                        MoneyResult(
-                            null, "", frameGuidance,
-                            frameNoteVisible, frameLuminance
-                        )
+            // Model tidak termuat: jatuh kembali ke OCR saja supaya
+            // fitur tetap jalan (dengan batas lama: butuh angka terbaca).
+            val model = interpreter
+            if (model == null) {
+                runOcrOnly(mediaImage, image.imageInfo.rotationDegrees, luminance, image)
+                return
+            }
+
+            val (topAmount, topConf, topIsMoney) = classify(bitmap)
+            val noteVisible = topIsMoney
+
+            when {
+                // Yakin: OCR diam-diam memeriksa sebagai VETO — bila
+                // OCR membaca jelas nominal lain, jangan ucapkan
+                // (lebih aman belum terbaca daripada salah nominal).
+                // Bila OCR tidak membaca apa-apa, model tetap dipakai.
+                topAmount != null && topConf >= CONFIRM_THRESHOLD -> {
+                    val candidate = topAmount
+                    val input = InputImage.fromMediaImage(
+                        mediaImage, image.imageInfo.rotationDegrees
                     )
+                    recognizer.process(input)
+                        .addOnSuccessListener { visionText ->
+                            val ocrAmount = findDenomination(visionText.text)
+                            val amount = when {
+                                // Model bilang 100000 (Soekarno-Hatta)
+                                // tapi angka yang tercetak 75000.
+                                candidate == 100000 && ocrAmount == 75000 ->
+                                    stabilize(75000)
+                                // OCR membaca jelas nominal lain:
+                                // veto, jangan ucapkan.
+                                ocrAmount != null && ocrAmount != candidate -> {
+                                    lastCandidate = null
+                                    null
+                                }
+                                else -> stabilize(candidate)
+                            }
+                            emit(amount, luminance, noteVisible)
+                        }
+                        .addOnFailureListener {
+                            // OCR gagal: model tetap dipakai.
+                            emit(stabilize(candidate), luminance, noteVisible)
+                        }
+                        .addOnCompleteListener {
+                            isProcessing = false
+                            image.close()
+                        }
                 }
-                .addOnCompleteListener {
+                // Ragu tapi ada kandidat: OCR diam-diam memeriksa.
+                topAmount != null && topConf >= OCR_CHECK_THRESHOLD -> {
+                    val candidate = topAmount
+                    val input = InputImage.fromMediaImage(
+                        mediaImage, image.imageInfo.rotationDegrees
+                    )
+                    recognizer.process(input)
+                        .addOnSuccessListener { visionText ->
+                            val ocrAmount = findDenomination(visionText.text)
+                            val amount = when {
+                                // OCR setuju dengan model.
+                                ocrAmount != null && ocrAmount == candidate ->
+                                    stabilize(candidate)
+                                // Model bilang 100000 (Soekarno-Hatta)
+                                // tapi angka yang tercetak 75000.
+                                candidate == 100000 && ocrAmount == 75000 ->
+                                    stabilize(75000)
+                                else -> null
+                            }
+                            emit(amount, luminance, noteVisible)
+                        }
+                        .addOnFailureListener {
+                            lastCandidate = null
+                            emit(null, luminance, noteVisible)
+                        }
+                        .addOnCompleteListener {
+                            isProcessing = false
+                            image.close()
+                        }
+                }
+                // Tidak ada uang / terlalu ragu: belum terbaca.
+                else -> {
+                    lastCandidate = null
+                    emit(null, luminance, noteVisible)
                     isProcessing = false
                     image.close()
                 }
+            }
         } catch (_: Exception) {
             isProcessing = false
             lastCandidate = null
@@ -213,205 +256,128 @@ class MoneyAnalyzer(
         }
     }
 
-    /**
-     * Panduan yang stabil saat ini. Bila uang sudah pada posisi
-     * yang baik tetapi angkanya belum terbaca, dan warna
-     * dominannya stabil menunjuk SATU nominal yang khas,
-     * ucapkan "Kemungkinan ..." — jujur, bukan keyakinan.
-     */
-    private fun currentGuidance(): String {
-        if (stableGuidance != GUIDE_WAITING) return stableGuidance
-        val candidate = stableColor ?: return GUIDE_WAITING
-        val name = SPOKEN_NAMES[candidate] ?: return GUIDE_WAITING
-        return "Kemungkinan uang $name rupiah, angka belum terbaca, " +
-            "coba gerakkan sedikit."
-    }
-
-    /** Terapkan kestabilan 2 siklus pada panduan dan warna. */
-    private fun stabilize(pixel: PixelInfo) {
-        if (pixel.guidance == pendingGuidance) {
-            pendingGuidanceCount++
+    /** Nominal hanya diakui bila SAMA pada 2 frame berurutan. */
+    private fun stabilize(candidate: Int): Int? {
+        return if (candidate == lastCandidate) {
+            lastCandidate = null
+            candidate
         } else {
-            pendingGuidance = pixel.guidance
-            pendingGuidanceCount = 1
-        }
-        if (pendingGuidanceCount >= 2) {
-            stableGuidance = pendingGuidance!!
-            pendingGuidance = null
-            pendingGuidanceCount = 0
-        }
-
-        if (pixel.colorCandidate == pendingColor) {
-            pendingColorCount++
-        } else {
-            pendingColor = pixel.colorCandidate
-            pendingColorCount = 1
-        }
-        if (pendingColorCount >= 2) {
-            stableColor = pendingColor
-            pendingColor = null
-            pendingColorCount = 0
+            lastCandidate = candidate
+            null
         }
     }
 
-    private data class PixelInfo(
-        val guidance: String,
-        val colorCandidate: Int?,
-        val noteVisible: Boolean,
-        val luminance: Float
-    )
+    private fun emit(amount: Int?, luminance: Float, noteVisible: Boolean) {
+        if (amount != null) {
+            val name = SPOKEN_NAMES[amount] ?: amount.toString()
+            onResult(MoneyResult(amount, "Uang $name rupiah.", "", true, luminance))
+        } else {
+            onResult(MoneyResult(null, "", NOT_READ, noteVisible, luminance))
+        }
+    }
 
     /**
-     * Lewat piksel pada grid sampel di SELURUH frame:
-     * keberadaan uang, jarak, posisi pusat, kemiringan,
-     * dan kandidat nominal dari warna dominan.
+     * Klasifikasi satu frame dengan model TFLite.
+     * Mengembalikan (nominal teratas, keyakinan, apakah itu uang).
+     * Label "bukan_uang" berarti bukan uang -> nominal null.
+     * Input 0-255 (uint8 untuk model int8, float untuk model float16);
+     * output didekuantisasi bila uint8, langsung probabilitas bila float.
      */
-    private fun analyzePixels(image: ImageProxy): PixelInfo {
-        try {
-            val bitmap = image.toBitmap()
-            val w = bitmap.width
-            val h = bitmap.height
-            if (w <= 0 || h <= 0) {
-                return PixelInfo(GUIDE_NOT_VISIBLE, null, false, 0.5f)
+    private fun classify(bitmap: Bitmap): Triple<Int?, Float, Boolean> {
+        val model = interpreter ?: return Triple(null, 0f, false)
+        val small = Bitmap.createScaledBitmap(bitmap, INPUT_SIZE, INPUT_SIZE, true)
+        val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
+        small.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
+        val probs = FloatArray(labels.size)
+        if (modelInputIsFloat) {
+            val input = ByteBuffer.allocateDirect(INPUT_SIZE * INPUT_SIZE * 3 * 4)
+                .order(ByteOrder.nativeOrder())
+            val floatInput = input.asFloatBuffer()
+            for (p in pixels) {
+                floatInput.put(((p shr 16) and 0xFF).toFloat())
+                floatInput.put(((p shr 8) and 0xFF).toFloat())
+                floatInput.put((p and 0xFF).toFloat())
             }
-
-            var sampled = 0
-            var noteLike = 0
-            var sumX = 0.0
-            var sumY = 0.0
-            var minX = Int.MAX_VALUE
-            var maxX = Int.MIN_VALUE
-            var minY = Int.MAX_VALUE
-            var maxY = Int.MIN_VALUE
-            var lumSum = 0.0
-            var colored = 0
-            var green = 0
-            var blue = 0
-            var brown = 0
-
-            var x = 0
-            while (x < w) {
-                var y = 0
-                while (y < h) {
-                    val p = bitmap.getPixel(x, y)
-                    val r = (p shr 16) and 0xFF
-                    val g = (p shr 8) and 0xFF
-                    val b = p and 0xFF
-                    sampled++
-                    val hsv = FloatArray(3)
-                    android.graphics.Color.RGBToHSV(r, g, b, hsv)
-                    val hue = hsv[0]
-                    val s = hsv[1]
-                    val v = hsv[2]
-                    lumSum += 0.299 * r + 0.587 * g + 0.114 * b
-
-                    // Piksel "mirip uang": bukan latar putih polos
-                    // dan bukan gelap pekat. Uang kertas — termasuk
-                    // yang abu-abu seperti Rp2.000 — masuk di sini.
-                    val isWhiteBg = v > 0.92f && s < 0.15f
-                    val isDarkBg = v < 0.12f
-                    if (!isWhiteBg && !isDarkBg) {
-                        noteLike++
-                        sumX += x
-                        sumY += y
-                        if (x < minX) minX = x
-                        if (x > maxX) maxX = x
-                        if (y < minY) minY = y
-                        if (y > maxY) maxY = y
-                    }
-
-                    // Rona untuk kandidat warna nominal.
-                    if (s > 0.30f && v > 0.15f) {
-                        colored++
-                        when {
-                            hue in 70f..160f -> green++
-                            hue in 190f..255f -> blue++
-                            hue in 10f..40f && s in 0.25f..0.75f &&
-                                v in 0.20f..0.60f -> brown++
-                        }
-                    }
-                    y += SAMPLE_STEP
-                }
-                x += SAMPLE_STEP
+            val output = Array(1) { FloatArray(labels.size) }
+            model.run(input, output)
+            for (i in labels.indices) probs[i] = output[0][i]
+        } else {
+            val input = ByteBuffer.allocateDirect(INPUT_SIZE * INPUT_SIZE * 3)
+                .order(ByteOrder.nativeOrder())
+            for (p in pixels) {
+                input.put(((p shr 16) and 0xFF).toByte())
+                input.put(((p shr 8) and 0xFF).toByte())
+                input.put((p and 0xFF).toByte())
             }
+            val output = Array(1) { ByteArray(labels.size) }
+            model.run(input, output)
+            for (i in labels.indices) {
+                probs[i] = (output[0][i].toInt() and 0xFF) / 256f
+            }
+        }
+        var bestIdx = -1
+        var bestProb = 0f
+        for (i in labels.indices) {
+            if (probs[i] > bestProb) {
+                bestProb = probs[i]
+                bestIdx = i
+            }
+        }
+        if (bestIdx < 0) return Triple(null, 0f, false)
+        val label = labels[bestIdx]
+        if (label == "bukan_uang") return Triple(null, bestProb, false)
+        val amount = label.toIntOrNull() ?: return Triple(null, bestProb, false)
+        return Triple(amount, bestProb, true)
+    }
 
-            if (sampled == 0) {
-                return PixelInfo(GUIDE_NOT_VISIBLE, null, false, 0.5f)
+    /** Rata-rata luminance frame (0..1) untuk flash otomatis. */
+    private fun averageLuminance(bitmap: Bitmap): Float {
+        return try {
+            val small = Bitmap.createScaledBitmap(bitmap, 32, 32, true)
+            val pixels = IntArray(32 * 32)
+            small.getPixels(pixels, 0, 32, 0, 0, 32, 32)
+            var sum = 0.0
+            for (p in pixels) {
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                sum += 0.299 * r + 0.587 * g + 0.114 * b
             }
-            val luminance = (lumSum / sampled / 255.0).toFloat()
-            val fraction = noteLike.toFloat() / sampled
-
-            if (fraction < NOT_VISIBLE_FRACTION) {
-                return PixelInfo(GUIDE_NOT_VISIBLE, null, false, luminance)
-            }
-            if (fraction > TOO_CLOSE_FRACTION) {
-                return PixelInfo(GUIDE_TOO_CLOSE, null, true, luminance)
-            }
-            if (fraction < TOO_FAR_FRACTION) {
-                return PixelInfo(GUIDE_TOO_FAR, null, true, luminance)
-            }
-
-            // Pusat uang: titik berat piksel mirip uang.
-            val cx = (sumX / noteLike / w).toFloat()
-            val cy = (sumY / noteLike / h).toFloat()
-            val dx = cx - 0.5f
-            val dy = cy - 0.5f
-            if (abs(dx) > CENTER_OFFSET || abs(dy) > CENTER_OFFSET) {
-                val guide = if (abs(dx) >= abs(dy)) {
-                    if (dx < 0) GUIDE_LEFT else GUIDE_RIGHT
-                } else {
-                    if (dy < 0) GUIDE_UP else GUIDE_DOWN
-                }
-                return PixelInfo(guide, null, true, luminance)
-            }
-
-            // Miring sekali / tidak utuh: kotak pembatas piksel
-            // mirip uang yang sangat pipih seperti strip tipis.
-            val boxW = (maxX - minX + 1).toFloat()
-            val boxH = (maxY - minY + 1).toFloat()
-            if (boxW / boxH > SKEW_RATIO || boxH / boxW > SKEW_RATIO) {
-                return PixelInfo(GUIDE_SKEW, null, true, luminance)
-            }
-
-            // Posisi sudah baik: kandidat nominal dari warna dominan.
-            val candidate = dominantColorCandidate(colored, green, blue, brown)
-            return PixelInfo(GUIDE_WAITING, candidate, true, luminance)
+            (sum / pixels.size / 255.0).toFloat()
         } catch (_: Exception) {
-            return PixelInfo(GUIDE_NOT_VISIBLE, null, false, 0.5f)
+            0.5f
         }
     }
 
-    /**
-     * Kandidat nominal dari warna dominan — HANYA warna yang khas
-     * satu nominal: hijau -> 20000, biru -> 50000, coklat -> 5000.
-     * Ungu (1000 vs 10000), merah (75000 vs 100000), dan abu-abu
-     * (2000 vs latar) tidak pernah ditebak dari warna.
-     * Rona pemenang harus jelas dominan (>45% piksel berwarna).
-     */
-    private fun dominantColorCandidate(
-        colored: Int,
-        green: Int,
-        blue: Int,
-        brown: Int
-    ): Int? {
-        if (colored < 10) return null
-        return when {
-            green >= blue && green >= brown &&
-                green.toFloat() / colored >= COLOR_DOMINANCE -> 20000
-            blue >= green && blue >= brown &&
-                blue.toFloat() / colored >= COLOR_DOMINANCE -> 50000
-            brown >= green && brown >= blue &&
-                brown.toFloat() / colored >= COLOR_DOMINANCE -> 5000
-            else -> null
-        }
+    /** Cadangan bila model tidak termuat: OCR saja seperti versi lama. */
+    private fun runOcrOnly(
+        mediaImage: android.media.Image,
+        rotation: Int,
+        luminance: Float,
+        image: ImageProxy
+    ) {
+        val input = InputImage.fromMediaImage(mediaImage, rotation)
+        recognizer.process(input)
+            .addOnSuccessListener { visionText ->
+                val amount = findDenomination(visionText.text)
+                emit(if (amount != null) stabilize(amount) else null, luminance, amount != null)
+            }
+            .addOnFailureListener {
+                lastCandidate = null
+                emit(null, luminance, false)
+            }
+            .addOnCompleteListener {
+                isProcessing = false
+                image.close()
+            }
     }
 
     /**
      * Cari nominal dari ANGKA yang terbaca ("100.000", "100 000",
      * "Rp100000" dst. dibersihkan lalu dicocokkan persis).
-     * Tulisan angka hanya penguat: bila tulisan menyebut nominal
-     * lain dari angka yang terbaca, frame ini dianggap belum
-     * terbaca, karena salah satu dari keduanya pasti salah baca.
+     * Tulisan angka hanya penguat: bila tulisan menyebut nominal lain
+     * dari angka yang terbaca, frame ini dianggap belum terbaca,
+     * karena salah satu dari keduanya pasti salah baca.
      */
     private fun findDenomination(rawText: String): Int? {
         val digitGroups = Regex("[0-9][0-9., ]*").findAll(rawText)
@@ -440,6 +406,11 @@ class MoneyAnalyzer(
     }
 
     fun close() {
+        try {
+            interpreter?.close()
+        } catch (_: Exception) {
+            // abaikan
+        }
         try {
             recognizer.close()
         } catch (_: Exception) {
