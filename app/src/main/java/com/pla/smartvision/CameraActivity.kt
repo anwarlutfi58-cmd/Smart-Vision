@@ -38,8 +38,7 @@ class CameraActivity : AppCompatActivity() {
         const val MODE_FACE = "face"
         const val MODE_MONEY = "money"
         private const val SPEAK_INTERVAL_MS = 3000L
-        private const val NOT_READ_INTERVAL_MS = 5000L
-        private const val MONEY_KEEP_MS = 3000L
+        private const val GUIDANCE_INTERVAL_MS = 4000L
         private const val CAPTURE_INTERVAL_MS = 5000L
         private const val DARK_LUMINANCE = 0.3f
         private const val MOVEMENT_THRESHOLD = 0.18f
@@ -58,8 +57,11 @@ class CameraActivity : AppCompatActivity() {
     private var mode: String = MODE_COLOR
     private var lastSpeakTime = 0L
     private var lastCaptureTime = 0L
-    private var lastMoneyReadTime = 0L
-    private var lastNotReadSpeakTime = 0L
+    // Cek Uang: nominal terakhir yang sudah diucapkan, dan
+    // panduan terakhir yang sudah diucapkan beserta waktunya.
+    private var lastSpokenAmount: Int? = null
+    private var lastGuidanceSpoken: String? = null
+    private var lastGuidanceSpeakTime = 0L
     private var lastSpokenColor: String? = null
     private var pendingColor: String? = null
     private var pendingColorCount = 0
@@ -308,24 +310,37 @@ class CameraActivity : AppCompatActivity() {
     }
 
     private fun handleMoneyResult(result: MoneyAnalyzer.MoneyResult) {
+        val now = System.currentTimeMillis()
+        updateTorchForBrightness(result.luminance)
         if (result.amount != null) {
-            lastMoneyReadTime = System.currentTimeMillis()
+            // Nominal terkonfirmasi OCR: ucapkan hanya bila BERUBAH
+            // (atau pertama kali), supaya nominal yang sama tidak
+            // diulang-ulang selama uang dipegang.
             val msg = result.spoken
             runOnUiThread { statusText.text = msg }
-            speakThrottled(msg)
+            if (result.amount != lastSpokenAmount) {
+                lastSpokenAmount = result.amount
+                lastGuidanceSpoken = null
+                speechManager.speak(msg)
+            }
             return
         }
-        // Belum terbaca: jangan mengarang. Layar tetap menunjukkan
-        // nominal terakhir selama 3 detik, sesudah itu tampilkan
-        // "belum terbaca". Ucapan "belum terbaca" paling cepat
-        // tiap 5 detik.
-        val now = System.currentTimeMillis()
-        if (now - lastMoneyReadTime > MONEY_KEEP_MS) {
-            runOnUiThread { statusText.text = getString(R.string.money_not_read) }
+        // Belum terkonfirmasi: tampilkan panduan di layar selalu,
+        // ucapkan hanya bila panduan BERUBAH dan sudah lewat
+        // 4 detik sejak panduan terakhir diucapkan.
+        val guide = result.guidance
+        runOnUiThread { statusText.text = guide }
+        if (guide.isNotEmpty() && guide != lastGuidanceSpoken &&
+            now - lastGuidanceSpeakTime >= GUIDANCE_INTERVAL_MS
+        ) {
+            lastGuidanceSpoken = guide
+            lastGuidanceSpeakTime = now
+            speechManager.speak(guide)
         }
-        if (now - lastNotReadSpeakTime >= NOT_READ_INTERVAL_MS) {
-            lastNotReadSpeakTime = now
-            speechManager.speak(getString(R.string.money_not_read))
+        // Uang hilang dari frame: reset supaya nominal bisa
+        // diucapkan lagi saat uang kembali terlihat.
+        if (!result.noteVisible) {
+            lastSpokenAmount = null
         }
     }
 
