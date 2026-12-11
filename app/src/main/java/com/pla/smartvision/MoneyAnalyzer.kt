@@ -2,6 +2,8 @@ package com.pla.smartvision
 
 import android.content.Context
 import android.graphics.Bitmap
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -299,6 +301,7 @@ class MoneyAnalyzer(
                 floatInput.put((p and 0xFF).toFloat())
             }
             val output = Array(1) { FloatArray(labels.size) }
+            input.rewind()
             model.run(input, output)
             for (i in labels.indices) probs[i] = output[0][i]
         } else {
@@ -310,6 +313,7 @@ class MoneyAnalyzer(
                 input.put((p and 0xFF).toByte())
             }
             val output = Array(1) { ByteArray(labels.size) }
+            input.rewind()
             model.run(input, output)
             for (i in labels.indices) {
                 probs[i] = (output[0][i].toInt() and 0xFF) / 256f
