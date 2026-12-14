@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Smart Vision</string>
+    <string name="app_name">PLA Mata Netra</string>
     <string name="app_tagline">Asisten visual untuk tunanetra</string>
 
     <string name="menu_color">Deteksi Warna</string>
