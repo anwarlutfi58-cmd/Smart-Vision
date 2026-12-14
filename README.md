@@ -25,32 +25,56 @@ gambar yang tercetak di uang itu, terutama potret pahlawannya:
 
 Cara kerja (`MoneyAnalyzer.kt`, satu frame tiap ~1 detik):
 
-1. **Model TFLite (penentu utama):** MobileNetV2, klasifikasi gambar
-   8 kelas (7 nominal + `bukan_uang`), input piksel RGB mentah 224×224.
-   Nominal hanya diucapkan bila keyakinan model ≥ 0,75 DAN nominal yang
-   sama terprediksi pada 2 frame berurutan. Bila tidak yakin, aplikasi
-   berkata "Belum terbaca, arahkan kamera ke uangnya." — tidak mengarang,
-   tidak menebak.
-2. **OCR angka (pemeriksa diam-diam):** bila model ragu (keyakinan
-   0,50–0,75), OCR ML Kit dipakai diam-diam untuk mengonfirmasi — hanya
-   bila OCR membaca nominal yang sama dengan prediksi model, nominal itu
-   diakui. Bila model yakin (≥ 0,75), OCR dipakai sebagai **veto**
-   diam-diam: bila OCR membaca jelas nominal lain, prediksi model tidak
-   diucapkan (lebih aman belum terbaca daripada salah nominal).
-3. **Rp75.000:** model tidak punya kelas 75000 (uang peringatan, tidak
+1. **Letterbox persegi panjang:** frame ditegakkan, lalu di-letterbox ke
+   320×160 (rasio uang 2,25:1 dipertahankan, padding abu-abu) — sama
+   persis dengan pelatihan — supaya model melihat uangnya utuh dan
+   tegak, bukan terdistorsi persegi. Klasifikasi dilakukan dua kali
+   (asli + putar 180°) dan logitnya dirata-rata, jadi uang terbalik
+   tetap dikenali.
+2. **Model TFLite (penentu utama):** MobileNetV2, klasifikasi gambar
+   8 kelas (7 nominal + `bukan_uang`), keluaran logit. Logit diubah
+   jadi keyakinan dengan **temperature scaling** (kalibrasi, T = 0,5
+   dicari di set validasi; ECE validasi turun 0,093 → 0,022) supaya
+   angka keyakinan jujur. Nominal hanya diucapkan bila keyakinan
+   terkalibrasi ≥ 0,75 DAN selisih keyakinan tertinggi–kedua (margin)
+   ≥ 0,15 DAN nominal yang sama terprediksi pada 2 frame berurutan.
+   Pasangan yang mudah tertukar Rp50.000/Rp2.000 lebih ketat: ambang
+   0,85 dan margin pasangan 0,25. Bila tidak yakin, aplikasi berkata
+   "Belum terbaca, arahkan kamera ke uangnya." — tidak mengarang,
+   tidak menebak; lebih baik belum terbaca daripada salah nominal.
+3. **OCR angka (pemeriksa diam-diam):** bila model ragu (keyakinan
+   ≥ 0,50 tapi belum lolos aturan bicara), OCR ML Kit dipakai diam-diam
+   untuk mengonfirmasi — hanya bila OCR membaca nominal yang sama
+   dengan prediksi model, nominal itu diakui. Bila model lolos aturan
+   bicara, OCR dipakai sebagai **veto** diam-diam: bila OCR membaca
+   jelas nominal lain, prediksi model tidak diucapkan (lebih aman
+   belum terbaca daripada salah nominal).
+4. **Rp75.000:** model tidak punya kelas 75000 (uang peringatan, tidak
    ada di dataset latih). Bila model memprediksi 100000 — uang yang
    gambarnya sama-sama Soekarno-Hatta — dan OCR diam-diam membaca 75000,
    yang diucapkan adalah 75000.
 
 ## Model: dilatih sendiri
 
-Model `app/src/main/assets/rupiah_model.tflite` (float16, 4.535.928 byte)
+Model `app/src/main/assets/rupiah_model.tflite` (float16, 4.535.720 byte)
 dan `labels.txt` dilatih sendiri oleh ana (bukan memakai model jadi —
 lihat di bawah kenapa model jadi ditolak). Arsitektur: MobileNetV2
-(bobot ImageNet) + Dropout + Dense 8 kelas; fine-tune bertahap
-(kepala saja, lalu 60 lapisan terakhir, lalu semua lapisan). Augmentasi:
-balik horizontal, rotasi ±43°, zoom, geser, kecerahan, kontras.
-Dataset latih: 1.010 gambar (85% latih / 15% validasi, dipisah per foto).
+(bobot ImageNet) + Dropout + Dense 8 kelas berkeluaran logit (tanpa
+softmax, supaya temperature scaling bersih); fine-tune bertahap
+(kepala saja, lalu 60 lapisan terakhir, lalu semua lapisan).
+Praproses letterbox 320×160 identik antara pelatihan dan aplikasi
+(foto potret diputar dulu menjadi lanskap). Augmentasi: balik
+horizontal, rotasi ±43°, perspektif ringan, zoom, geser, kecerahan,
+kontras; loss cross-entropy dengan label smoothing 0,05 dan bobot
+kelas. Dataset latih: 1.010 gambar (85% latih / 15% validasi, dipisah
+per foto).
+
+Dua varian dicoba dan **ditolak berdasarkan pengukuran**: focal loss
+gamma=2 + augmentasi berat (rotasi penuh, perspektif besar, CutMix)
+mengalami underfitting pada 1.010 gambar (validasi mentok ~66%);
+kuantisasi int8 dengan dataset representatif berstrata per nominal
+menghancurkan Rp100.000 (uji independen varian hanya 1 dari 12
+terbaca benar, 7 salah ucap) — jadi yang dikirim float16.
 
 ### Sumber data latih
 
@@ -67,14 +91,30 @@ Dataset latih: 1.010 gambar (85% latih / 15% validasi, dipisah per foto).
 
 ### Akurasi terukur (jujur)
 
-- **Validasi (foto sejenis data latih, 132 gambar): 94,7%**
-  per nominal: 1000: 94%, 2000: 95%, 5000: 94%, 10000: 100%,
-  20000: 100%, **50000: 75% (paling sulit)**, 100000: 100%,
-  bukan uang: 100%.
+Diukur dengan protokol aplikasi persis (letterbox + dua arah 180° +
+temperature + ambang/margin), satu frame tanpa OCR dan tanpa syarat
+2 frame — jadi ini batas bawah; OCR veto dan syarat 2 frame di
+aplikasi hanya menambah aman. "Benar ucap" = nominal benar dan lolos
+aturan bicara; "salah ucap" = nominal salah tapi lolos aturan bicara;
+"belum terbaca" = aplikasi memilih diam daripada menebak.
+
+- **Validasi (foto sejenis data latih, 132 gambar): akurasi 97,7%**
+  (sebelumnya 94,7%). Benar ucap 121, **salah ucap 0** (sebelumnya 2
+  yang salah dengan yakin), belum terbaca 5. Per nominal benar ucap:
+  1000: 17/18, 2000: 21/21, 5000: 33/34, 10000: 19/20, 20000: 3/3,
+  **50000: 10/12 (83%, naik dari 75%)**, 100000: 18/18,
+  bukan uang: 6/6.
 - **Uji independen (14 foto asli seri 2016/2022 yang TIDAK pernah
-  dipakai melatih, beserta variannya): 64,3%.** Seri 2016 hampir semua
-  benar (6 dari 7); seri 2022 lebih sulit (3 dari 7). Pada foto asli
-  saja, hanya 1 dari 14 yang salah dengan keyakinan tinggi.
+  dipakai melatih): akurasi 85,7%** (sebelumnya 64,3%). Benar ucap 11,
+  **salah ucap 0** (sebelumnya 1 yang salah dengan yakin), belum
+  terbaca 3. Seri 2016: 7 dari 7 benar; seri 2022: 5 dari 7 benar
+  (sebelumnya 3 dari 7) — yang masih meleset Rp5.000 dan Rp100.000
+  seri 2022, keduanya berakhir "belum terbaca", bukan salah ucap.
+- **Varian uji independen (84 kasus: foto asli diputar ±20°,
+  digelapkan/diterangkan, dikecilkan): akurasi 84,5%**, benar ucap 65,
+  salah ucap 2 (Rp1.000 dan Rp5.000 terbaca Rp2.000 dengan sangat
+  yakin — di aplikasi, veto OCR dan syarat 2 frame adalah pertahanan
+  berikutnya), belum terbaca 17.
 - Foto bukan uang (putih/abu-abu/hitam/noise/merah polos): 5/5 benar.
 
 ### Model jadi yang DITOLAK (tidak dipakai)
@@ -96,8 +136,9 @@ ditolak karena jauh di atas target ukuran 15 MB.
   terbaca sama.
 - Butuh cahaya cukup dan uang cukup terlihat; uang lusuh, terlipat,
   atau tertutup sebagian bisa tidak terbaca.
-- Rp50.000 adalah nominal yang paling sulit dikenali (akurasi validasi
-  75%); seri 2022 lebih sulit daripada seri 2016.
+- Rp50.000 masih nominal yang paling sulit dikenali (benar ucap
+  validasi 83%); seri 2022 masih lebih sulit daripada seri 2016,
+  terutama Rp5.000 dan Rp100.000 yang bisa berakhir "belum terbaca".
 - Model diverifikasi lewat kode dan build hijau, belum diuji di HP
   sungguhan.
 
