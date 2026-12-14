@@ -183,6 +183,7 @@ class MoneyAnalyzer(
         return channel.map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength)
     }
 
+    @androidx.camera.core.ExperimentalGetImage
     override fun analyze(image: ImageProxy) {
         val now = System.currentTimeMillis()
         if (now - lastAnalyzeTime < analyzeIntervalMs || isProcessing) {
