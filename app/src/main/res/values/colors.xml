@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Warna layar kamera saja (Views), dari token PLA gelap yang
+         sama dengan PlaDesign: surface gelap, primary gelap, dan
+         lapisan tembus pandang di atas pratinjau kamera. -->
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
-    <color name="overlay_bg">#B3000000</color>
-    <color name="accent">#FF00E5FF</color>
-    <color name="primary_dark">#FF101820</color>
+    <color name="overlay_bg">#B3101410</color>
+    <color name="accent">#FF8FD694</color>
+    <color name="primary_dark">#FF101410</color>
 </resources>

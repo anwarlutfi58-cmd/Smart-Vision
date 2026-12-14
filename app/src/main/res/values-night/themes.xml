@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Mode gelap mengikuti sistem: latar token PLA gelap. -->
+    <style name="Theme.SmartVision" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowBackground">#101410</item>
+        <item name="android:statusBarColor">#101410</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.SmartVision" parent="Theme.Material3.DayNight.NoActionBar" />
+    <!-- Tema dasar PLA Mata Netra: latar token PLA terang, tanpa
+         bilah aksi. Warna layar sesungguhnya dari sistem desain
+         PLA (PlaDesign). Induk Material3 DayNight dipertahankan
+         karena CameraActivity adalah AppCompatActivity. -->
+    <style name="Theme.SmartVision" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowBackground">#F7FAF5</item>
+        <item name="android:statusBarColor">#F7FAF5</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
 </resources>

@@ -1,169 +1,340 @@
 package com.pla.smartvision
 
 import android.os.Bundle
-import android.widget.ArrayAdapter
-import androidx.appcompat.app.AppCompatActivity
-import com.google.android.material.textfield.MaterialAutoCompleteTextView
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import id.pla.design.PlaHairline
+import id.pla.design.PlaIcons
+import id.pla.design.PlaSectionTitle
+import id.pla.design.PlaSpacing
+import id.pla.design.PlaTheme
+import id.pla.design.PlaTopBar
 
-class SettingsActivity : AppCompatActivity() {
+/**
+ * Pengaturan PLA Mata Netra, gaya daftar WhatsApp: baris label dan
+ * nilai sekarang, ketuk untuk memilih. Teks pendek; penjelasan
+ * panjang ada di Bantuan pada layar utama.
+ *
+ * Nilai yang disimpan persis sama seperti sebelumnya lewat
+ * SettingsManager (kunci dan pilihan tidak berubah), jadi
+ * pengaturan lama Bos tetap terbaca apa adanya. Satu baris satu
+ * perhentian pembaca layar: "Kamera, Belakang".
+ */
+class SettingsActivity : ComponentActivity() {
 
-    private lateinit var settingsManager: SettingsManager
+    private lateinit var settings: SettingsManager
 
-    private lateinit var cameraDropdown: MaterialAutoCompleteTextView
-    private lateinit var flashDropdown: MaterialAutoCompleteTextView
-    private lateinit var autoCaptureDropdown: MaterialAutoCompleteTextView
-    private lateinit var formatDropdown: MaterialAutoCompleteTextView
-    private lateinit var sizeDropdown: MaterialAutoCompleteTextView
-    private lateinit var captureModeDropdown: MaterialAutoCompleteTextView
-    private lateinit var autoEditDropdown: MaterialAutoCompleteTextView
+    /** Naik setiap pilihan berubah supaya nilai baris digambar ulang. */
+    private var versi by mutableIntStateOf(0)
+
+    /** Pilihan yang sedang dibuka dialognya, null bila tidak ada. */
+    private var pilihanTerbuka by mutableStateOf<Pilihan?>(null)
+
+    private class Pilihan(
+        val label: String,
+        val opsi: List<String>,
+        val terpilih: Int,
+        val simpan: (Int) -> Unit
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_settings)
-
-        settingsManager = SettingsManager(this)
-        cameraDropdown = findViewById(R.id.cameraDropdown)
-        flashDropdown = findViewById(R.id.flashDropdown)
-        autoCaptureDropdown = findViewById(R.id.autoCaptureDropdown)
-        formatDropdown = findViewById(R.id.formatDropdown)
-        sizeDropdown = findViewById(R.id.sizeDropdown)
-        captureModeDropdown = findViewById(R.id.captureModeDropdown)
-        autoEditDropdown = findViewById(R.id.autoEditDropdown)
-
-        setupCameraDropdown()
-        setupFlashDropdown()
-        setupAutoCaptureDropdown()
-        setupFormatDropdown()
-        setupSizeDropdown()
-        setupCaptureModeDropdown()
-        setupAutoEditDropdown()
-    }
-
-    private fun setupCameraDropdown() {
-        val keys = arrayOf(
-            SettingsManager.CAMERA_BACK,
-            SettingsManager.CAMERA_FRONT,
-            SettingsManager.CAMERA_BOTH
-        )
-        val labels = arrayOf(
-            getString(R.string.camera_back),
-            getString(R.string.camera_front),
-            getString(R.string.camera_both)
-        )
-        cameraDropdown.setAdapter(
-            ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
-        )
-        val idx = keys.indexOf(settingsManager.cameraSetting).coerceAtLeast(0)
-        cameraDropdown.setText(labels[idx], false)
-        cameraDropdown.setOnItemClickListener { _, _, pos, _ ->
-            settingsManager.cameraSetting = keys[pos]
+        settings = SettingsManager(this)
+        setContent {
+            PlaTheme {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    LayarPengaturan()
+                    pilihanTerbuka?.let { DialogPilihan(it) }
+                }
+            }
         }
     }
 
-    private fun setupFlashDropdown() {
-        val keys = arrayOf(
-            SettingsManager.FLASH_OFF,
-            SettingsManager.FLASH_ON,
-            SettingsManager.FLASH_AUTO
-        )
-        val labels = arrayOf(
-            getString(R.string.flash_off),
-            getString(R.string.flash_on),
-            getString(R.string.flash_auto)
-        )
-        flashDropdown.setAdapter(
-            ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
-        )
-        val idx = keys.indexOf(settingsManager.flashMode).coerceAtLeast(0)
-        flashDropdown.setText(labels[idx], false)
-        flashDropdown.setOnItemClickListener { _, _, pos, _ ->
-            settingsManager.flashMode = keys[pos]
+    @Composable
+    private fun LayarPengaturan() {
+        // Dibaca supaya layar digambar ulang sesudah pilihan berubah.
+        @Suppress("UNUSED_EXPRESSION")
+        versi
+        Column(modifier = Modifier.fillMaxSize()) {
+            PlaTopBar(title = "Pengaturan", onBack = { finish() })
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = PlaSpacing.screenMargin)
+            ) {
+                PlaSectionTitle("Kamera")
+                BarisPengaturan(
+                    label = "Kamera",
+                    nilai = when (settings.cameraSetting) {
+                        SettingsManager.CAMERA_FRONT -> "Depan"
+                        SettingsManager.CAMERA_BOTH -> "Keduanya"
+                        else -> "Belakang"
+                    }
+                ) {
+                    bukaPilihan(
+                        label = "Kamera",
+                        opsi = listOf("Belakang", "Depan", "Keduanya"),
+                        kunci = listOf(
+                            SettingsManager.CAMERA_BACK,
+                            SettingsManager.CAMERA_FRONT,
+                            SettingsManager.CAMERA_BOTH
+                        ),
+                        sekarang = settings.cameraSetting
+                    ) { settings.cameraSetting = it }
+                }
+                PlaHairline(insetStart = false)
+                BarisPengaturan(
+                    label = "Flash",
+                    nilai = when (settings.flashMode) {
+                        SettingsManager.FLASH_OFF -> "Nonaktif"
+                        SettingsManager.FLASH_ON -> "Aktif"
+                        else -> "Otomatis"
+                    }
+                ) {
+                    bukaPilihan(
+                        label = "Flash",
+                        opsi = listOf("Nonaktif", "Aktif", "Otomatis"),
+                        kunci = listOf(
+                            SettingsManager.FLASH_OFF,
+                            SettingsManager.FLASH_ON,
+                            SettingsManager.FLASH_AUTO
+                        ),
+                        sekarang = settings.flashMode
+                    ) { settings.flashMode = it }
+                }
+
+                PlaSectionTitle("Foto wajah")
+                BarisPengaturan(
+                    label = "Foto otomatis",
+                    nilai = if (settings.autoCaptureFace) "Aktif" else "Nonaktif"
+                ) {
+                    bukaPilihanBoolean(
+                        label = "Foto otomatis",
+                        sekarang = settings.autoCaptureFace
+                    ) { settings.autoCaptureFace = it }
+                }
+                PlaHairline(insetStart = false)
+                BarisPengaturan(
+                    label = "Mode foto",
+                    nilai = if (settings.faceCaptureMode == SettingsManager.CAPTURE_REPEAT) {
+                        "Berulang"
+                    } else {
+                        "Sekali per posisi"
+                    }
+                ) {
+                    bukaPilihan(
+                        label = "Mode foto",
+                        opsi = listOf("Sekali per posisi", "Berulang"),
+                        kunci = listOf(
+                            SettingsManager.CAPTURE_ONCE,
+                            SettingsManager.CAPTURE_REPEAT
+                        ),
+                        sekarang = settings.faceCaptureMode
+                    ) { settings.faceCaptureMode = it }
+                }
+                PlaHairline(insetStart = false)
+                BarisPengaturan(
+                    label = "Edit otomatis",
+                    nilai = if (settings.autoEditPhoto) "Aktif" else "Nonaktif"
+                ) {
+                    bukaPilihanBoolean(
+                        label = "Edit otomatis",
+                        sekarang = settings.autoEditPhoto
+                    ) { settings.autoEditPhoto = it }
+                }
+                PlaHairline(insetStart = false)
+                BarisPengaturan(
+                    label = "Format foto",
+                    nilai = when (settings.imageFormat) {
+                        SettingsManager.FORMAT_PNG -> "PNG"
+                        SettingsManager.FORMAT_WEBP -> "WEBP"
+                        else -> "JPG"
+                    }
+                ) {
+                    bukaPilihan(
+                        label = "Format foto",
+                        opsi = listOf("JPG", "PNG", "WEBP"),
+                        kunci = listOf(
+                            SettingsManager.FORMAT_JPG,
+                            SettingsManager.FORMAT_PNG,
+                            SettingsManager.FORMAT_WEBP
+                        ),
+                        sekarang = settings.imageFormat
+                    ) { settings.imageFormat = it }
+                }
+                PlaHairline(insetStart = false)
+                BarisPengaturan(
+                    label = "Ukuran foto",
+                    nilai = "${settings.imageSize} piksel"
+                ) {
+                    val ukuran = SettingsManager.IMAGE_SIZE_OPTIONS.toList()
+                    pilihanTerbuka = Pilihan(
+                        label = "Ukuran foto",
+                        opsi = ukuran.map { "$it piksel" },
+                        terpilih = ukuran.indexOf(settings.imageSize)
+                            .let {
+                                if (it >= 0) it
+                                else ukuran.indexOf(SettingsManager.DEFAULT_IMAGE_SIZE)
+                            }
+                    ) { pos ->
+                        settings.imageSize = ukuran[pos]
+                        versi++
+                    }
+                }
+                Spacer(Modifier.height(PlaSpacing.l))
+            }
         }
     }
 
-    private fun setupAutoCaptureDropdown() {
-        val labels = arrayOf(
-            getString(R.string.autocapture_off),
-            getString(R.string.autocapture_on)
-        )
-        autoCaptureDropdown.setAdapter(
-            ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
-        )
-        autoCaptureDropdown.setText(
-            labels[if (settingsManager.autoCaptureFace) 1 else 0], false
-        )
-        autoCaptureDropdown.setOnItemClickListener { _, _, pos, _ ->
-            settingsManager.autoCaptureFace = (pos == 1)
+    private fun bukaPilihan(
+        label: String,
+        opsi: List<String>,
+        kunci: List<String>,
+        sekarang: String,
+        simpan: (String) -> Unit
+    ) {
+        pilihanTerbuka = Pilihan(
+            label = label,
+            opsi = opsi,
+            terpilih = kunci.indexOf(sekarang).coerceAtLeast(0)
+        ) { pos ->
+            simpan(kunci[pos])
+            versi++
         }
     }
 
-    private fun setupFormatDropdown() {
-        val keys = arrayOf(
-            SettingsManager.FORMAT_JPG,
-            SettingsManager.FORMAT_PNG,
-            SettingsManager.FORMAT_WEBP
-        )
-        val labels = arrayOf(
-            getString(R.string.format_jpg),
-            getString(R.string.format_png),
-            getString(R.string.format_webp)
-        )
-        formatDropdown.setAdapter(
-            ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
-        )
-        val idx = keys.indexOf(settingsManager.imageFormat).coerceAtLeast(0)
-        formatDropdown.setText(labels[idx], false)
-        formatDropdown.setOnItemClickListener { _, _, pos, _ ->
-            settingsManager.imageFormat = keys[pos]
+    private fun bukaPilihanBoolean(
+        label: String,
+        sekarang: Boolean,
+        simpan: (Boolean) -> Unit
+    ) {
+        pilihanTerbuka = Pilihan(
+            label = label,
+            opsi = listOf("Nonaktif", "Aktif"),
+            terpilih = if (sekarang) 1 else 0
+        ) { pos ->
+            simpan(pos == 1)
+            versi++
         }
     }
 
-    private fun setupSizeDropdown() {
-        val options = SettingsManager.IMAGE_SIZE_OPTIONS
-        val labels = options.map { "$it × $it px" }.toTypedArray()
-        sizeDropdown.setAdapter(
-            ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
-        )
-        val idx = options.indexOf(settingsManager.imageSize)
-            .let { if (it >= 0) it else options.indexOf(SettingsManager.DEFAULT_IMAGE_SIZE) }
-        sizeDropdown.setText(labels[idx], false)
-        sizeDropdown.setOnItemClickListener { _, _, pos, _ ->
-            settingsManager.imageSize = options[pos]
+    /** Baris label-nilai seragam, satu perhentian pembaca layar. */
+    @Composable
+    private fun BarisPengaturan(label: String, nilai: String, onClick: () -> Unit) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = PlaSpacing.menuRow)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "$label, $nilai"
+                    role = Role.Button
+                }
+                .clickable(onClick = onClick)
+                .padding(vertical = PlaSpacing.s),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                nilai,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.width(PlaSpacing.s))
+            Icon(
+                PlaIcons.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 
-    private fun setupCaptureModeDropdown() {
-        val keys = arrayOf(
-            SettingsManager.CAPTURE_ONCE,
-            SettingsManager.CAPTURE_REPEAT
+    /** Dialog pilihan: baris radio besar, ketuk langsung tersimpan. */
+    @Composable
+    private fun DialogPilihan(pilihan: Pilihan) {
+        AlertDialog(
+            onDismissRequest = { pilihanTerbuka = null },
+            title = { Text(pilihan.label) },
+            text = {
+                LazyColumn(modifier = Modifier.heightIn(max = 400.dp)) {
+                    itemsIndexed(pilihan.opsi) { pos, teks ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = PlaSpacing.button)
+                                .selectable(
+                                    selected = pos == pilihan.terpilih,
+                                    role = Role.RadioButton
+                                ) {
+                                    pilihan.simpan(pos)
+                                    pilihanTerbuka = null
+                                }
+                                .padding(vertical = PlaSpacing.s),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = pos == pilihan.terpilih,
+                                onClick = null
+                            )
+                            Spacer(Modifier.width(PlaSpacing.s))
+                            Text(teks, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pilihanTerbuka = null }) {
+                    Text("Batal")
+                }
+            }
         )
-        val labels = arrayOf(
-            getString(R.string.capture_mode_once),
-            getString(R.string.capture_mode_repeat)
-        )
-        captureModeDropdown.setAdapter(
-            ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
-        )
-        val idx = keys.indexOf(settingsManager.faceCaptureMode).coerceAtLeast(0)
-        captureModeDropdown.setText(labels[idx], false)
-        captureModeDropdown.setOnItemClickListener { _, _, pos, _ ->
-            settingsManager.faceCaptureMode = keys[pos]
-        }
-    }
-
-    private fun setupAutoEditDropdown() {
-        val labels = arrayOf(
-            getString(R.string.autoedit_off),
-            getString(R.string.autoedit_on)
-        )
-        autoEditDropdown.setAdapter(
-            ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
-        )
-        autoEditDropdown.setText(
-            labels[if (settingsManager.autoEditPhoto) 1 else 0], false
-        )
-        autoEditDropdown.setOnItemClickListener { _, _, pos, _ ->
-            settingsManager.autoEditPhoto = (pos == 1)
-        }
     }
 }

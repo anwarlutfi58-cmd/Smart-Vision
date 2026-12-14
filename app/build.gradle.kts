@@ -53,13 +53,27 @@ android {
         jvmTarget = "17"
     }
 
+    // Antarmuka Compose Material 3 dengan sistem desain PLA bersama
+    // (id.pla.design.PlaDesign), sama persis dengan PLA Installer
+    // dan PLA Store. Layar kamera tetap Views (PreviewView).
     buildFeatures {
         viewBinding = false
+        compose = true
+    }
+    composeOptions {
+        kotlinCompilerExtensionVersion = "1.5.14"
     }
 }
 
 dependencies {
+    val composeBom = platform("androidx.compose:compose-bom:2024.09.00")
+    implementation(composeBom)
+
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.activity:activity-compose:1.9.2")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.material3:material3")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pil tembus pandang di atas pratinjau kamera (tombol Kembali,
+     penanda flash): sudut membulat penuh seperti tombol PLA. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <corners android:radius="28dp" />
+    <solid android:color="@color/overlay_bg" />
+</shape>
