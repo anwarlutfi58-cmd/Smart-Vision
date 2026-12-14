@@ -36,6 +36,7 @@ class SettingsManager(context: Context) {
         private const val KEY_FORMAT = "image_format"
         private const val KEY_SIZE = "image_size"
         private const val KEY_CAPTURE_MODE = "capture_mode"
+        private const val KEY_AUTO_EDIT = "auto_edit_photo"
     }
 
     private val prefs = context.applicationContext
@@ -67,4 +68,9 @@ class SettingsManager(context: Context) {
     var faceCaptureMode: String
         get() = prefs.getString(KEY_CAPTURE_MODE, CAPTURE_ONCE) ?: CAPTURE_ONCE
         set(value) { prefs.edit().putString(KEY_CAPTURE_MODE, value).apply() }
+
+    /** Edit otomatis foto wajah oleh aplikasi; bawaan aktif. */
+    var autoEditPhoto: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_EDIT, true)
+        set(value) { prefs.edit().putBoolean(KEY_AUTO_EDIT, value).apply() }
 }

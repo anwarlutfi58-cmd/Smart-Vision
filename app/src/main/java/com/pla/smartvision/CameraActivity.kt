@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.RectF
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -369,7 +370,7 @@ class CameraActivity : AppCompatActivity() {
     private fun handleSmartCapture(result: FaceAnalyzer.FaceResult) {
         // 1) Simpan bitmap bila datang dari permintaan sebelumnya
         if (result.faceBitmap != null) {
-            saveFacePhoto(result.faceBitmap)
+            saveFacePhoto(result.faceBitmap, result.rotationDegrees, result.faceBox)
             lastCapturedFaceX = result.faceCenterX
             lastCapturedFaceY = result.faceCenterY
             hasCaptured = true
@@ -409,7 +410,7 @@ class CameraActivity : AppCompatActivity() {
 
     private fun handleRepeatCapture(result: FaceAnalyzer.FaceResult) {
         if (result.faceBitmap != null) {
-            saveFacePhoto(result.faceBitmap)
+            saveFacePhoto(result.faceBitmap, result.rotationDegrees, result.faceBox)
             return
         }
         if (result.count == 0) return
@@ -431,9 +432,22 @@ class CameraActivity : AppCompatActivity() {
 
     // ================= Penyimpanan foto =================
 
-    private fun saveFacePhoto(bitmap: Bitmap) {
+    private fun saveFacePhoto(bitmap: Bitmap, rotationDegrees: Int, faceBox: RectF?) {
         try {
-            val scaled = scaleBitmapToMax(bitmap, settingsManager.imageSize)
+            // Edit otomatis oleh aplikasi sendiri (tegakkan, potong
+            // berpusat wajah, terang/warna dirapikan) supaya foto
+            // yang tersimpan siap langsung dibagikan. Bila edit
+            // gagal, simpan foto aslinya.
+            val prepared = if (settingsManager.autoEditPhoto) {
+                try {
+                    PhotoEditor.edit(bitmap, rotationDegrees, faceBox)
+                } catch (_: Exception) {
+                    bitmap
+                }
+            } else {
+                bitmap
+            }
+            val scaled = scaleBitmapToMax(prepared, settingsManager.imageSize)
 
             val ext: String
             val mimeType: String

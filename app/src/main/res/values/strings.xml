@@ -52,6 +52,11 @@
     <string name="face_captured">Foto wajah disimpan</string>
     <string name="face_capture_failed">Gagal menyimpan foto</string>
 
+    <string name="settings_autoedit_label">Edit Otomatis Foto</string>
+    <string name="autoedit_on">Aktif — foto dirapikan otomatis</string>
+    <string name="autoedit_off">Nonaktif — simpan foto asli</string>
+    <string name="autoedit_hint">Berlaku pada foto wajah otomatis: foto ditegakkan, dipotong berpusat pada wajah, diterangkan, dan warnanya dirapikan oleh aplikasi supaya siap dibagikan.</string>
+
     <string name="flash_indicator_off">Flash: Nonaktif</string>
     <string name="flash_indicator_on">Flash: Aktif</string>
     <string name="flash_indicator_auto">Flash: Otomatis</string>

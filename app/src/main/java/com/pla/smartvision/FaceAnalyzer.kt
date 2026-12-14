@@ -1,6 +1,7 @@
 package com.pla.smartvision
 
 import android.graphics.Bitmap
+import android.graphics.RectF
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import com.google.mlkit.vision.common.InputImage
@@ -25,7 +26,12 @@ class FaceAnalyzer(
         val luminance: Float,
         val faceCenterX: Float = -1f,   // normalized [0,1], -1 jika tidak ada wajah
         val faceCenterY: Float = -1f,
-        val faceBitmap: Bitmap? = null
+        val faceBitmap: Bitmap? = null,
+        // Kotak wajah terbesar, ternormalisasi [0,1] pada gambar
+        // yang sudah tegak (setelah rotasi kamera diterapkan).
+        val faceBox: RectF? = null,
+        // Rotasi frame kamera supaya foto tegak benar.
+        val rotationDegrees: Int = 0
     )
 
     @Volatile var captureNextFrame: Boolean = false
@@ -71,6 +77,7 @@ class FaceAnalyzer(
 
                 var centerX = -1f
                 var centerY = -1f
+                var faceBox: RectF? = null
                 if (faces.isNotEmpty()) {
                     val largest = faces.maxByOrNull {
                         it.boundingBox.width().toLong() * it.boundingBox.height().toLong()
@@ -78,6 +85,19 @@ class FaceAnalyzer(
                     if (largest != null && imageWidth > 0 && imageHeight > 0) {
                         centerX = largest.boundingBox.centerX() / imageWidth
                         centerY = largest.boundingBox.centerY() / imageHeight
+                        // Kotak wajah ML Kit berada pada koordinat
+                        // gambar tegak; lebar/tinggi tertukar bila
+                        // rotasi kamera 90 atau 270 derajat.
+                        val rot = image.imageInfo.rotationDegrees
+                        val uprightW = if (rot == 90 || rot == 270) imageHeight else imageWidth
+                        val uprightH = if (rot == 90 || rot == 270) imageWidth else imageHeight
+                        val bb = largest.boundingBox
+                        faceBox = RectF(
+                            bb.left / uprightW,
+                            bb.top / uprightH,
+                            bb.right / uprightW,
+                            bb.bottom / uprightH
+                        )
                     }
                 }
 
@@ -100,7 +120,9 @@ class FaceAnalyzer(
                         luminance = luminance,
                         faceCenterX = centerX,
                         faceCenterY = centerY,
-                        faceBitmap = faceBitmap
+                        faceBitmap = faceBitmap,
+                        faceBox = faceBox,
+                        rotationDegrees = image.imageInfo.rotationDegrees
                     )
                 )
             }

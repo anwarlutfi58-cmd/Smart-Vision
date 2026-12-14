@@ -15,6 +15,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var formatDropdown: MaterialAutoCompleteTextView
     private lateinit var sizeDropdown: MaterialAutoCompleteTextView
     private lateinit var captureModeDropdown: MaterialAutoCompleteTextView
+    private lateinit var autoEditDropdown: MaterialAutoCompleteTextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -27,6 +28,7 @@ class SettingsActivity : AppCompatActivity() {
         formatDropdown = findViewById(R.id.formatDropdown)
         sizeDropdown = findViewById(R.id.sizeDropdown)
         captureModeDropdown = findViewById(R.id.captureModeDropdown)
+        autoEditDropdown = findViewById(R.id.autoEditDropdown)
 
         setupCameraDropdown()
         setupFlashDropdown()
@@ -34,6 +36,7 @@ class SettingsActivity : AppCompatActivity() {
         setupFormatDropdown()
         setupSizeDropdown()
         setupCaptureModeDropdown()
+        setupAutoEditDropdown()
     }
 
     private fun setupCameraDropdown() {
@@ -145,6 +148,22 @@ class SettingsActivity : AppCompatActivity() {
         captureModeDropdown.setText(labels[idx], false)
         captureModeDropdown.setOnItemClickListener { _, _, pos, _ ->
             settingsManager.faceCaptureMode = keys[pos]
+        }
+    }
+
+    private fun setupAutoEditDropdown() {
+        val labels = arrayOf(
+            getString(R.string.autoedit_off),
+            getString(R.string.autoedit_on)
+        )
+        autoEditDropdown.setAdapter(
+            ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
+        )
+        autoEditDropdown.setText(
+            labels[if (settingsManager.autoEditPhoto) 1 else 0], false
+        )
+        autoEditDropdown.setOnItemClickListener { _, _, pos, _ ->
+            settingsManager.autoEditPhoto = (pos == 1)
         }
     }
 }

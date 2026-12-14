@@ -107,3 +107,21 @@ Ana hanya menulis kode dan menyerahkan ke GitHub; GitHub Actions yang
 mengemas APK (workflow `.github/workflows/build.yml`, memakai kunci
 rilis PLA bersama — lihat `SIGNING-BERSAMA.md`; jangan ubah workflow,
 secret, atau signing). Mode warna dan wajah tidak diubah oleh fitur ini.
+
+## Edit otomatis foto
+
+Foto wajah otomatis diedit rapi oleh aplikasi sendiri sebelum disimpan
+ke `Pictures/PLA Mata Netra` (`PhotoEditor.kt`): foto ditegakkan sesuai
+orientasi kamera, dipotong berpusat pada wajah dengan rasio potret 4:5
+(wajah di tengah-atas, ada ruang napas di sekelilingnya; bila kotak
+wajah tidak tersedia, foto disimpan utuh), kecerahan dan kontras
+diperbaiki otomatis (auto-levels), keseimbangan warna dirapikan
+(gray-world), ditambah sedikit peningkatan saturasi dan penajaman
+ringan. Pengaturan format, ukuran maksimum, dan mode foto tetap
+berlaku; yang disimpan adalah hasil editnya, siap langsung dibagikan.
+Di Pengaturan ada pilihan "Edit Otomatis Foto" (bawaan aktif) untuk
+mematikannya bila ingin foto asli.
+
+Batas jujur: edit otomatis memperbaiki terang, warna, dan komposisi,
+tapi tidak bisa membuat foto yang sangat buram jadi tajam atau wajah
+yang terpotong jadi utuh.
