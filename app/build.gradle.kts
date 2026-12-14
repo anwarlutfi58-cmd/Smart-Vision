@@ -63,11 +63,23 @@ android {
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.14"
     }
+    // Uji semantik Standar Akses PLA berjalan di JVM (Robolectric)
+    // di CI, tanpa emulator: pohon semantik yang sama yang dibaca
+    // pembaca layar diperiksa sebelum rilis.
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
+    }
+    lint {
+        abortOnError = true
+    }
 }
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.09.00")
     implementation(composeBom)
+    testImplementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-compose:1.9.2")
@@ -88,4 +100,10 @@ dependencies {
     implementation("com.google.mlkit:text-recognition:16.0.1")
     // Cek Uang profesional: pengenal gambar uang (model TFLite di assets).
     implementation("org.tensorflow:tensorflow-lite:2.14.0")
+
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("androidx.test.ext:junit:1.2.1")
+    testImplementation("org.robolectric:robolectric:4.13")
 }

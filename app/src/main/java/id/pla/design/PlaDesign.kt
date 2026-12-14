@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -20,9 +21,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Shapes
@@ -43,11 +46,19 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +79,15 @@ import androidx.compose.ui.unit.sp
  * menu rapi, teks pendek — dirancang dari tangan tunanetra: satu
  * baris daftar satu perhentian pembaca layar, target sentuh besar,
  * makna tidak pernah hanya dari warna.
+ *
+ * Standar Akses PLA (belajar topik 4): setiap layar dibungkus
+ * [PlaScreen] dengan nama panel unik supaya pindah layar
+ * terdengar; hasil penting diumumkan sopan lewat
+ * [PlaLiveStatus], bukan Toast; kemajuan bisa ditanya persennya
+ * lewat [PlaProgress] tanpa mengoceh; keadaan kaya diterbitkan
+ * sebagai stateDescription, label tetap pendek dan tidak
+ * menulis kata peran. Semantik benar = terbaca pembaca layar
+ * mana pun: CSR, TalkBack, dan PLA Pembaca Layar kelak.
  */
 
 // ---------------------------------------------------------------------
@@ -432,6 +452,139 @@ object PlaIcons {
 // Komponen bersama
 // ---------------------------------------------------------------------
 
+/**
+ * Pembungkus layar Standar Akses PLA: nama panel unik per layar
+ * (paneTitle) supaya pembaca layar mengumumkan layar baru saat
+ * berpindah, misalnya "Beranda PLA Store" atau "Hasil
+ * pemeriksaan". Isi layar tidak digabung semantiknya; setiap baris
+ * tetap perhentian sendiri. Panggil dengan key(namaLayar) di titik
+ * pindah layar supaya panel baru benar-benar node baru.
+ */
+@Composable
+fun PlaScreen(
+    title: String,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .semantics { paneTitle = title }
+    ) {
+        content()
+    }
+}
+
+/**
+ * Status penting yang diumumkan sopan (live region polite):
+ * hasil pasang, gagal, selesai, terhubung. Menggantikan Toast
+ * untuk hasil penting karena Toast bisa terlewat pembaca layar
+ * dan tidak bisa difokus ulang; status ini tinggal di layar dan
+ * bisa dibaca lagi. Hanya perubahan status penting yang masuk
+ * sini — persen berjalan tidak, itu tempatnya [PlaProgress].
+ * Teks kosong tidak menampilkan apa-apa.
+ */
+@Composable
+fun PlaLiveStatus(
+    text: String?,
+    modifier: Modifier = Modifier,
+    isError: Boolean = false
+) {
+    if (text.isNullOrBlank()) return
+    Text(
+        text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = if (isError) MaterialTheme.colorScheme.error
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {
+                liveRegion = LiveRegionMode.Polite
+                contentDescription = text
+            }
+            .padding(vertical = PlaSpacing.s)
+    )
+}
+
+/**
+ * Keadaan memuat berlabel: pemutar plus kata apa yang dimuat,
+ * satu perhentian pembaca layar. Pemutar tanpa label tidak
+ * memberi tahu pengguna apa pun.
+ */
+@Composable
+fun PlaLoading(label: String, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = PlaSpacing.touchMin)
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+                stateDescription = "sedang berjalan"
+            }
+            .padding(vertical = PlaSpacing.s),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CircularProgressIndicator(modifier = Modifier.size(24.dp))
+        Spacer(Modifier.width(PlaSpacing.m))
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/**
+ * Kemajuan yang bisa ditanya: persen diterbitkan sebagai
+ * stateDescription dan rangeInfo, jadi pengguna memfokus
+ * kemajuan ini kapan ia mau tahu "sudah berapa persen", tanpa
+ * aplikasi mengoceh tiap persen berubah. Pengumuman hanya pada
+ * tonggak dan hasil akhir, lewat [PlaLiveStatus]. Persen null
+ * berarti kemajuan tidak terukur.
+ */
+@Composable
+fun PlaProgress(
+    label: String,
+    percent: Int?,
+    modifier: Modifier = Modifier
+) {
+    val persen = percent?.coerceIn(0, 100)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = PlaSpacing.touchMin)
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+                stateDescription = if (persen != null) {
+                    "$persen persen"
+                } else {
+                    "sedang berjalan"
+                }
+                if (persen != null) {
+                    progressBarRangeInfo =
+                        ProgressBarRangeInfo(persen.toFloat(), 0f..100f)
+                }
+            }
+            .padding(vertical = PlaSpacing.s),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (persen != null) {
+            LinearProgressIndicator(
+                progress = { persen / 100f },
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(PlaSpacing.m))
+            Text(
+                "$persen%",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            LinearProgressIndicator(modifier = Modifier.weight(1f))
+        }
+    }
+}
+
 /** Bilah atas: judul pendek, tombol kembali bila perlu, maks 2 aksi. */
 @Composable
 fun PlaTopBar(
@@ -517,6 +670,9 @@ fun PlaMenuRow(
     icon: ImageVector,
     title: String,
     subtitle: String? = null,
+    onClickLabel: String? = null,
+    stateText: String? = null,
+    extraActions: List<CustomAccessibilityAction> = emptyList(),
     onClick: () -> Unit
 ) {
     val description = if (subtitle.isNullOrBlank()) title else "$title, $subtitle"
@@ -527,8 +683,17 @@ fun PlaMenuRow(
             .semantics(mergeDescendants = true) {
                 contentDescription = description
                 role = Role.Button
+                if (!stateText.isNullOrBlank()) {
+                    stateDescription = stateText
+                }
+                if (extraActions.isNotEmpty()) {
+                    customActions = extraActions
+                }
             }
-            .clickable(onClick = onClick)
+            .clickable(
+                onClickLabel = onClickLabel ?: "Buka $title",
+                onClick = onClick
+            )
             .padding(horizontal = PlaSpacing.xs, vertical = PlaSpacing.s),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -584,7 +749,8 @@ fun PlaInfoRow(label: String, value: String) {
             .fillMaxWidth()
             .heightIn(min = PlaSpacing.touchMin)
             .semantics(mergeDescendants = true) {
-                contentDescription = "$label, $value"
+                contentDescription = label
+                stateDescription = value
             }
             .padding(vertical = PlaSpacing.s)
     ) {
@@ -606,7 +772,8 @@ fun PlaStateRow(label: String, ok: Boolean, okText: String, notOkText: String) {
             .fillMaxWidth()
             .heightIn(min = PlaSpacing.touchMin)
             .semantics(mergeDescendants = true) {
-                contentDescription = "$label, $value"
+                contentDescription = label
+                stateDescription = value
             }
             .padding(vertical = PlaSpacing.s),
         verticalAlignment = Alignment.CenterVertically
@@ -636,7 +803,12 @@ fun PlaStateRow(label: String, ok: Boolean, okText: String, notOkText: String) {
 enum class PlaStatus { HIJAU, KUNING, MERAH }
 
 @Composable
-fun PlaStatusBanner(status: PlaStatus, title: String, message: String) {
+fun PlaStatusBanner(
+    status: PlaStatus,
+    title: String,
+    message: String,
+    announce: Boolean = false
+) {
     val container: Color
     val onContainer: Color
     val icon: ImageVector
@@ -669,6 +841,9 @@ fun PlaStatusBanner(status: PlaStatus, title: String, message: String) {
             .fillMaxWidth()
             .semantics(mergeDescendants = true) {
                 contentDescription = "$word, $title. $message"
+                if (announce) {
+                    liveRegion = LiveRegionMode.Polite
+                }
             }
     ) {
         Row(

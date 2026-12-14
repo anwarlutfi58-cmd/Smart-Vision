@@ -51,6 +51,7 @@ class CameraActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var flashStatusText: TextView
     private lateinit var moneyNoteText: TextView
+    private lateinit var saveStatusText: TextView
     private lateinit var speechManager: SpeechManager
     private lateinit var settingsManager: SettingsManager
     private lateinit var cameraExecutor: ExecutorService
@@ -106,12 +107,22 @@ class CameraActivity : AppCompatActivity() {
         statusText = findViewById(R.id.statusText)
         flashStatusText = findViewById(R.id.flashStatusText)
         moneyNoteText = findViewById(R.id.moneyNoteText)
+        saveStatusText = findViewById(R.id.saveStatusText)
         speechManager = SpeechManager(this)
         settingsManager = SettingsManager(this)
         cameraExecutor = Executors.newSingleThreadExecutor()
         focusHandler = Handler(Looper.getMainLooper())
 
         mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_COLOR
+        // Nama panel layar kamera (Standar Akses PLA): pembaca
+        // layar mengumumkan mode yang dibuka.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.decorView.accessibilityPaneTitle = when (mode) {
+                MODE_COLOR -> "Deteksi Warna"
+                MODE_FACE -> "Deteksi Wajah"
+                else -> "Cek Uang"
+            }
+        }
         statusText.text = when (mode) {
             MODE_COLOR -> getString(R.string.mode_color)
             MODE_FACE -> getString(R.string.mode_face)
@@ -486,11 +497,17 @@ class CameraActivity : AppCompatActivity() {
 
             runOnUiThread {
                 statusText.text = getString(R.string.face_captured) + " — " + savedName
+                // Hasil simpan foto sebagai live region sopan
+                // (Standar Akses PLA): pembaca layar Bos
+                // mengumumkannya dan teksnya bisa difokus ulang.
+                saveStatusText.text =
+                    "Foto tersimpan di Pictures/PLA Mata Netra, $savedName"
             }
             speechManager.speak(getString(R.string.face_captured))
         } catch (_: Exception) {
             runOnUiThread {
                 statusText.text = getString(R.string.face_capture_failed)
+                saveStatusText.text = getString(R.string.face_capture_failed)
             }
             speechManager.speak(getString(R.string.face_capture_failed))
         }

@@ -11,6 +11,7 @@
 
     <androidx.camera.view.PreviewView
         android:id="@+id/previewView"
+        android:contentDescription="Pratinjau kamera"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:keepScreenOn="true" />
@@ -64,6 +65,17 @@
             android:textColor="@color/accent"
             android:textSize="14sp"
             android:visibility="gone" />
+
+        <!-- Hasil simpan foto: live region sopan, diumumkan
+             pembaca layar dan bisa difokus ulang. -->
+        <TextView
+            android:id="@+id/saveStatusText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:accessibilityLiveRegion="polite"
+            android:textColor="@color/accent"
+            android:textSize="14sp" />
 
         <TextView
             android:id="@+id/statusText"

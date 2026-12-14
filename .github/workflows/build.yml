@@ -41,12 +41,55 @@ jobs:
           done
           printf '%s' "$PLA_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/pla-release.p12"
 
-      - name: Build signed release APK
+      # Pemeriksa Standar Akses PLA: uji semantik Compose +
+      # lint aksesibilitas sebelum APK diterbitkan.
+      - name: Test, lint aksesibilitas, and build signed release APK
         run: |
           export PLA_VERSION_CODE=$((10000 + GITHUB_RUN_NUMBER))
           export PLA_VERSION_NAME="1.2.$GITHUB_RUN_NUMBER"
           echo "Versi PLA Mata Netra: $PLA_VERSION_NAME (versionCode $PLA_VERSION_CODE)"
-          gradle assembleRelease --stacktrace --no-daemon
+          # Maven Central kadang membalas 429 sesaat; hanya kegagalan
+          # jaringan yang dicoba lagi. Kesalahan kompilasi, uji, atau
+          # lint berhenti segera dan sebab pertamanya dijadikan
+          # anotasi supaya kelihatan dari API.
+          for percobaan in 1 2 3 4 5 6; do
+            set +e
+            gradle testDebugUnitTest lintDebug assembleRelease --stacktrace --no-daemon 2>&1 | tee /tmp/build.log
+            kode=${PIPESTATUS[0]}
+            set -e
+            if [ "$kode" = "0" ]; then
+              break
+            fi
+            if ! grep -qiE "429|too many requests|could not resolve|read timed out|connection reset|failed to download" /tmp/build.log; then
+              echo "Build gagal bukan karena jaringan; baris galat pertama:"
+              grep -E "^e: |error:|FAILED|What went wrong" -A 3 /tmp/build.log | head -n 60 || true
+              galat=$(grep -m1 -E "^e: |error:" /tmp/build.log || true)
+              if [ -n "$galat" ]; then
+                echo "::error::$galat"
+              fi
+              for xml in app/build/test-results/testDebugUnitTest/*.xml; do
+                [ -f "$xml" ] || continue
+                grep -A2 "<failure" "$xml" | head -n 20 || true
+                gagal_uji=$(grep -m1 -oE 'message="[^"]+"' "$xml" || true)
+                if [ -n "$gagal_uji" ]; then
+                  echo "::error::Uji gagal: $gagal_uji"
+                fi
+              done
+              if [ -f app/build/reports/lint-results-debug.txt ]; then
+                grep -E "Error:" app/build/reports/lint-results-debug.txt | head -n 20 | while IFS= read -r baris_lint; do
+                  echo "::error::Lint: $baris_lint"
+                done
+              fi
+              tail -n 40 /tmp/build.log
+              exit 1
+            fi
+            if [ "$percobaan" = "6" ]; then
+              echo "Build gagal sesudah 6 percobaan" >&2
+              exit 1
+            fi
+            echo "Percobaan $percobaan gagal karena jaringan, menunggu 60 detik lalu mencoba lagi..."
+            sleep 60
+          done
         env:
           ANDROID_HOME: /usr/local/lib/android/sdk
           ANDROID_SDK_ROOT: /usr/local/lib/android/sdk

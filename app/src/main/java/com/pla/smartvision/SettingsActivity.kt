@@ -37,10 +37,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import id.pla.design.PlaHairline
 import id.pla.design.PlaIcons
+import id.pla.design.PlaScreen
 import id.pla.design.PlaSectionTitle
 import id.pla.design.PlaSpacing
 import id.pla.design.PlaTheme
@@ -82,7 +84,9 @@ class SettingsActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    LayarPengaturan()
+                    PlaScreen(title = "Pengaturan PLA Mata Netra") {
+                        LayarPengaturan()
+                    }
                     pilihanTerbuka?.let { DialogPilihan(it) }
                 }
             }
@@ -266,10 +270,11 @@ class SettingsActivity : ComponentActivity() {
                 .fillMaxWidth()
                 .heightIn(min = PlaSpacing.menuRow)
                 .semantics(mergeDescendants = true) {
-                    contentDescription = "$label, $nilai"
+                    contentDescription = label
+                    stateDescription = nilai
                     role = Role.Button
                 }
-                .clickable(onClick = onClick)
+                .clickable(onClickLabel = "Pilih $label", onClick = onClick)
                 .padding(vertical = PlaSpacing.s),
             verticalAlignment = Alignment.CenterVertically
         ) {

@@ -16,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -23,6 +24,7 @@ import androidx.compose.ui.Modifier
 import id.pla.design.PlaHairline
 import id.pla.design.PlaIcons
 import id.pla.design.PlaMenuRow
+import id.pla.design.PlaScreen
 import id.pla.design.PlaSectionTitle
 import id.pla.design.PlaSpacing
 import id.pla.design.PlaTheme
@@ -53,11 +55,22 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
+                    // Nama panel unik per layar (Standar Akses
+                    // PLA): pindah layar terdengar di pembaca
+                    // layar mana pun.
                     if (bantuanTerbuka) {
                         BackHandler { bantuanTerbuka = false }
-                        LayarBantuan { bantuanTerbuka = false }
+                        key("Bantuan PLA Mata Netra") {
+                            PlaScreen(title = "Bantuan PLA Mata Netra") {
+                                LayarBantuan { bantuanTerbuka = false }
+                            }
+                        }
                     } else {
-                        LayarBeranda()
+                        key("Beranda PLA Mata Netra") {
+                            PlaScreen(title = "Beranda PLA Mata Netra") {
+                                LayarBeranda()
+                            }
+                        }
                     }
                 }
             }
@@ -84,19 +97,22 @@ class MainActivity : ComponentActivity() {
                 PlaMenuRow(
                     icon = PlaIcons.ColorDrop,
                     title = "Deteksi Warna",
-                    subtitle = "Nama warna diucapkan"
+                    subtitle = "Nama warna diucapkan",
+                    onClickLabel = "Buka Deteksi Warna"
                 ) { bukaKamera(CameraActivity.MODE_COLOR) }
                 PlaHairline()
                 PlaMenuRow(
                     icon = PlaIcons.Face,
                     title = "Deteksi Wajah",
-                    subtitle = "Jumlah wajah diucapkan"
+                    subtitle = "Jumlah wajah diucapkan",
+                    onClickLabel = "Buka Deteksi Wajah"
                 ) { bukaKamera(CameraActivity.MODE_FACE) }
                 PlaHairline()
                 PlaMenuRow(
                     icon = PlaIcons.Money,
                     title = "Cek Uang",
-                    subtitle = "Nominal uang diucapkan"
+                    subtitle = "Nominal uang diucapkan",
+                    onClickLabel = "Buka Cek Uang"
                 ) { bukaKamera(CameraActivity.MODE_MONEY) }
 
                 PlaSectionTitle("Lainnya")
