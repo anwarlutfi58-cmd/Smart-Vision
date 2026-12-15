@@ -85,9 +85,11 @@ class SettingsManager(context: Context) {
     var imageSize: Int
         get() = prefs.getInt(KEY_SIZE, DEFAULT_IMAGE_SIZE)
             .coerceIn(MIN_IMAGE_SIZE, MAX_IMAGE_SIZE)
-        set(value) = prefs.edit()
-            .putInt(KEY_SIZE, value.coerceIn(MIN_IMAGE_SIZE, MAX_IMAGE_SIZE))
-            .commit()
+        set(value) {
+            prefs.edit()
+                .putInt(KEY_SIZE, value.coerceIn(MIN_IMAGE_SIZE, MAX_IMAGE_SIZE))
+                .commit()
+        }
 
     var faceCaptureMode: String
         get() = if (prefs.getString(KEY_CAPTURE_MODE, CAPTURE_ONCE) == CAPTURE_REPEAT) {
