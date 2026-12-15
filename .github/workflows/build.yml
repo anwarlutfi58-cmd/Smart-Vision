@@ -6,23 +6,65 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     env:
       PLA_STORE_TOKEN: ${{ secrets.PLA_STORE_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-java@v4
+      # Pemakuan rantai build (15 Des 2026): build GAGAL bila ada
+      # action tidak dipin SHA commit penuh, permissions tingkat
+      # workflow write, pemicu berbahaya, runner bergerak, atau
+      # versi dependensi/plugin dinamis. Tag action bisa dipindah
+      # penyerang ke kode jahat yang berjalan bersama secret kunci.
+      - name: Periksa pemakuan rantai build
+        run: |
+          python3 - <<'PY'
+          import glob, re, sys
+          masalah = []
+          for jalur in sorted(glob.glob('.github/workflows/*.yml') + glob.glob('.github/workflows/*.yaml')):
+              isi = open(jalur, encoding='utf-8').read()
+              for m in re.finditer(r'^\s*-?\s*uses:\s*(\S+)', isi, re.M):
+                  ref = m.group(1)
+                  if ref.startswith('./'):
+                      continue
+                  if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}', ref):
+                      masalah.append(f'{jalur}: action tidak dipin SHA penuh: {ref}')
+              kepala = isi.split('\njobs:')[0]
+              if re.search(r'^permissions:', kepala, re.M) and 'write' in kepala.split('permissions:')[1]:
+                  masalah.append(f'{jalur}: permissions tingkat workflow tidak boleh write')
+              if re.search(r'runs-on:\s*ubuntu-latest', isi):
+                  masalah.append(f'{jalur}: runner ubuntu-latest bergerak, pakai versi tetap')
+              for pemicu in ('pull_request_target', 'workflow_run'):
+                  if re.search(rf'^\s*{pemicu}:', isi, re.M):
+                      masalah.append(f'{jalur}: pemicu berbahaya {pemicu} dilarang')
+          for jalur in glob.glob('**/*.gradle.kts', recursive=True):
+              isi = open(jalur, encoding='utf-8').read()
+              if re.search(r':[0-9][^"\']*\+["\']|version\s+"[^"]*\+"|latest\.', isi):
+                  masalah.append(f'{jalur}: versi dependensi/plugin dinamis dilarang')
+          if masalah:
+              print('PEMERIKSAAN PEMAKUAN RANTAI BUILD GAGAL:')
+              for m in masalah:
+                  print(' -', m)
+              sys.exit(1)
+          print('OK: action dipin SHA penuh, runner tetap, permissions workflow read-only, versi persis.')
+          PY
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
         with:
           gradle-version: '8.7'
 
@@ -116,7 +158,7 @@ jobs:
         run: cp app/build/outputs/apk/release/app-release.apk "PLA-Mata-Netra-v1.2.${{ github.run_number }}.apk"
 
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: PLA-Mata-Netra
           path: PLA-Mata-Netra-v1.2.${{ github.run_number }}.apk
@@ -129,10 +171,11 @@ jobs:
         run: |
           TAG="mata-netra-v1.2.${{ github.run_number }}"
           ASET="PLA-Mata-Netra-v1.2.${{ github.run_number }}.apk"
+          sha256sum "$ASET" > "$ASET.sha256"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ASET" --clobber
+            gh release upload "$TAG" "$ASET" "$ASET.sha256" --clobber
           else
-            gh release create "$TAG" "$ASET" \
+            gh release create "$TAG" "$ASET" "$ASET.sha256" \
               --title "PLA Mata Netra v1.2.${{ github.run_number }}" \
               --notes-file CATATAN-RILIS.md
           fi
@@ -146,10 +189,11 @@ jobs:
         run: |
           TAG="mata-netra-v1.2.${{ github.run_number }}"
           ASET="PLA-Mata-Netra-v1.2.${{ github.run_number }}.apk"
+          sha256sum "$ASET" > "$ASET.sha256"
           if gh release view "$TAG" --repo anwarlutfi58-cmd/pla-store >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ASET" --repo anwarlutfi58-cmd/pla-store --clobber
+            gh release upload "$TAG" "$ASET" "$ASET.sha256" --repo anwarlutfi58-cmd/pla-store --clobber
           else
-            gh release create "$TAG" "$ASET" \
+            gh release create "$TAG" "$ASET" "$ASET.sha256" \
               --repo anwarlutfi58-cmd/pla-store \
               --title "PLA Mata Netra v1.2.${{ github.run_number }}" \
               --notes-file CATATAN-RILIS.md
