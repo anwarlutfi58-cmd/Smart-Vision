@@ -1,6 +1,10 @@
 package com.pla.smartvision
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import android.util.Size
 import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -38,10 +42,10 @@ class CameraActivity : AppCompatActivity() {
         const val MODE_COLOR = "color"
         const val MODE_FACE = "face"
         const val MODE_MONEY = "money"
-        private const val SPEAK_INTERVAL_MS = 3000L
         private const val GUIDANCE_INTERVAL_MS = 4000L
         private const val CAPTURE_INTERVAL_MS = 5000L
-        private const val DARK_LUMINANCE = 0.3f
+        private const val DARK_LUMINANCE = 0.25f
+        private const val BRIGHT_LUMINANCE = 0.40f
         private const val MOVEMENT_THRESHOLD = 0.18f
         private const val FACE_LOST_RESET_MS = 1500L
         private const val AUTOFOCUS_INTERVAL_MS = 2500L
@@ -52,21 +56,40 @@ class CameraActivity : AppCompatActivity() {
     private lateinit var flashStatusText: TextView
     private lateinit var moneyNoteText: TextView
     private lateinit var saveStatusText: TextView
+    private lateinit var btnRetryCamera: Button
+    private lateinit var btnOpenSettings: Button
     private lateinit var speechManager: SpeechManager
     private lateinit var settingsManager: SettingsManager
     private lateinit var cameraExecutor: ExecutorService
+    private lateinit var saveExecutor: ExecutorService
 
     private var mode: String = MODE_COLOR
-    private var lastSpeakTime = 0L
     private var lastCaptureTime = 0L
     // Cek Uang: nominal terakhir yang sudah diucapkan, dan
     // panduan terakhir yang sudah diucapkan beserta waktunya.
     private var lastSpokenAmount: Int? = null
     private var lastGuidanceSpoken: String? = null
     private var lastGuidanceSpeakTime = 0L
+    private var uangTerlihatDiumumkan = false
+    private var panduanKe = 0
+    private var gelapTerakhirDiumumkan = 0L
+    private var frameTanpaKonfirmasi = 0
     private var lastSpokenColor: String? = null
-    private var pendingColor: String? = null
-    private var pendingColorCount = 0
+    private val jendelaWarna = ArrayDeque<String>()
+    private var hasilTerakhir = ""
+    private var kameraTerpasang: String? = null
+    private var flashTidakTersediaDiumumkan = false
+    private var torchMenyala = false
+    private var torchTerakhirBerubah = 0L
+    private var hasilPertamaDiterima = false
+    private var modeDiumumkan = false
+    private var izinPernahDiminta = false
+    private var simpanSedangBerjalan = false
+    private var permintaanFotoPada = 0L
+    private var gagalSimpanBerurutan = 0
+    private var pesanWajahTerakhir: String? = null
+    private var pesanWajahTerakhirPada = 0L
+    @Volatile private var tertutup = false
 
     private var camera: Camera? = null
     private var faceAnalyzer: FaceAnalyzer? = null
@@ -88,14 +111,23 @@ class CameraActivity : AppCompatActivity() {
     }
 
     private val permissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { hasil ->
+        izinPernahDiminta = true
+        if (hasil[Manifest.permission.CAMERA] == true) {
+            sembunyikanTombolGalat()
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+                hasil[Manifest.permission.WRITE_EXTERNAL_STORAGE] != true
+            ) {
+                umumkan(
+                    "Kamera siap. Izin simpan foto belum diberikan, " +
+                        "foto otomatis belum bisa disimpan.",
+                    penting = true
+                )
+            }
             startCamera()
         } else {
-            val msg = getString(R.string.camera_permission_required)
-            statusText.text = msg
-            speechManager.speak(msg)
+            tampilkanGalatIzin()
         }
     }
 
@@ -108,9 +140,18 @@ class CameraActivity : AppCompatActivity() {
         flashStatusText = findViewById(R.id.flashStatusText)
         moneyNoteText = findViewById(R.id.moneyNoteText)
         saveStatusText = findViewById(R.id.saveStatusText)
-        speechManager = SpeechManager(this)
+        btnRetryCamera = findViewById(R.id.btnRetryCamera)
+        btnOpenSettings = findViewById(R.id.btnOpenSettings)
+        speechManager = SpeechManager(this) {
+            runOnUiThread {
+                saveStatusText.text =
+                    "Suara aplikasi tidak tersedia. Hasil tetap tampil di layar."
+                saveStatusText.announceForAccessibility(saveStatusText.text)
+            }
+        }
         settingsManager = SettingsManager(this)
         cameraExecutor = Executors.newSingleThreadExecutor()
+        saveExecutor = Executors.newSingleThreadExecutor()
         focusHandler = Handler(Looper.getMainLooper())
 
         mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_COLOR
@@ -134,14 +175,120 @@ class CameraActivity : AppCompatActivity() {
 
         updateFlashIndicator()
         findViewById<Button>(R.id.btnBack).setOnClickListener { finish() }
+        btnRetryCamera.setOnClickListener {
+            sembunyikanTombolGalat()
+            mintaIzinAtauMulai()
+        }
+        btnOpenSettings.setOnClickListener {
+            startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", packageName, null)
+                )
+            )
+        }
+        flashStatusText.setOnClickListener { gantiFlash() }
+        val ulangi = View.OnClickListener {
+            if (hasilTerakhir.isNotBlank()) speechManager.speak(hasilTerakhir)
+            else speechManager.speak(statusText.text.toString())
+        }
+        previewView.setOnClickListener(ulangi)
+        statusText.setOnClickListener(ulangi)
 
+        mintaIzinAtauMulai()
+    }
+
+    private fun mintaIzinAtauMulai() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             == PackageManager.PERMISSION_GRANTED
         ) {
+            sembunyikanTombolGalat()
             startCamera()
         } else {
-            permissionLauncher.launch(Manifest.permission.CAMERA)
+            val izin = mutableListOf(Manifest.permission.CAMERA)
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                izin.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }
+            permissionLauncher.launch(izin.toTypedArray())
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Bos mungkin baru memberi izin lewat Pengaturan Android.
+        if (!tertutup && camera == null &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+            == PackageManager.PERMISSION_GRANTED && izinPernahDiminta
+        ) {
+            sembunyikanTombolGalat()
+            startCamera()
+        }
+        if (camera != null) startAutofocusLoop()
+    }
+
+    override fun onPause() {
+        focusHandler.removeCallbacks(focusRunnable)
+        super.onPause()
+    }
+
+    private fun sembunyikanTombolGalat() {
+        btnRetryCamera.visibility = View.GONE
+        btnOpenSettings.visibility = View.GONE
+    }
+
+    private fun umumkan(pesan: String, penting: Boolean = false) {
+        hasilTerakhir = pesan
+        runOnUiThread {
+            statusText.text = pesan
+            saveStatusText.text = pesan
+        }
+        if (penting) speechManager.speakImportant(pesan)
+        else speechManager.speak(pesan)
+    }
+
+    private fun tampilkanGalatIzin() {
+        val permanen = izinPernahDiminta &&
+            !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)
+        val pesan = if (permanen) {
+            "Izin kamera ditolak. Buka pengaturan aplikasi, lalu izinkan kamera."
+        } else {
+            getString(R.string.camera_permission_required)
+        }
+        runOnUiThread {
+            statusText.text = pesan
+            saveStatusText.text = pesan
+            btnRetryCamera.text = "Izinkan kamera"
+            btnRetryCamera.visibility = View.VISIBLE
+            btnOpenSettings.visibility = View.VISIBLE
+        }
+        speechManager.speakImportant(pesan)
+    }
+
+    private fun tampilkanGalatKamera(pesan: String) {
+        runOnUiThread {
+            statusText.text = pesan
+            saveStatusText.text = pesan
+            btnRetryCamera.text = "Coba lagi"
+            btnRetryCamera.visibility = View.VISIBLE
+            btnOpenSettings.visibility = View.GONE
+        }
+        speechManager.speakImportant(pesan)
+    }
+
+    private fun gantiFlash() {
+        settingsManager.flashMode = when (settingsManager.flashMode) {
+            SettingsManager.FLASH_OFF -> SettingsManager.FLASH_ON
+            SettingsManager.FLASH_ON -> SettingsManager.FLASH_AUTO
+            else -> SettingsManager.FLASH_OFF
+        }
+        updateFlashIndicator()
+        applyFlashMode()
+        val nama = when (settingsManager.flashMode) {
+            SettingsManager.FLASH_ON -> "Flash aktif"
+            SettingsManager.FLASH_OFF -> "Flash nonaktif"
+            else -> "Flash otomatis"
+        }
+        speechManager.speak(nama)
     }
 
     private fun updateFlashIndicator() {
@@ -156,75 +303,144 @@ class CameraActivity : AppCompatActivity() {
     private fun startCamera() {
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
+            if (tertutup || isDestroyed) return@addListener
             try {
                 val provider = providerFuture.get()
-
-                val preview = Preview.Builder().build().also {
-                    it.setSurfaceProvider(previewView.surfaceProvider)
-                }
-
-                val analysis = ImageAnalysis.Builder()
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .build()
-
-                when (mode) {
-                    MODE_COLOR -> {
-                        analysis.setAnalyzer(cameraExecutor, ColorAnalyzer { result ->
-                            handleColorResult(result)
-                        })
-                    }
-                    MODE_FACE -> {
-                        val fa = FaceAnalyzer { result -> handleFaceResult(result) }
-                        faceAnalyzer = fa
-                        analysis.setAnalyzer(cameraExecutor, fa)
-                    }
-                    else -> {
-                        val ma = MoneyAnalyzer(this) { result -> handleMoneyResult(result) }
-                        moneyAnalyzer = ma
-                        analysis.setAnalyzer(cameraExecutor, ma)
-                    }
-                }
-
-                provider.unbindAll()
-
-                val selectors: List<CameraSelector> =
+                // Pilihan kamera sesuai namanya: Belakang hanya
+                // belakang, Depan hanya depan, Keduanya belakang
+                // lalu depan. Tidak ada ganti kamera diam-diam.
+                val pilihan: List<Pair<CameraSelector, String>> =
                     when (settingsManager.cameraSetting) {
                         SettingsManager.CAMERA_FRONT -> listOf(
-                            CameraSelector.DEFAULT_FRONT_CAMERA,
-                            CameraSelector.DEFAULT_BACK_CAMERA
+                            CameraSelector.DEFAULT_FRONT_CAMERA to "Kamera depan"
                         )
-                        SettingsManager.CAMERA_BACK -> listOf(
-                            CameraSelector.DEFAULT_BACK_CAMERA,
-                            CameraSelector.DEFAULT_FRONT_CAMERA
+                        SettingsManager.CAMERA_BOTH -> listOf(
+                            CameraSelector.DEFAULT_BACK_CAMERA to "Kamera belakang",
+                            CameraSelector.DEFAULT_FRONT_CAMERA to "Kamera depan"
                         )
                         else -> listOf(
-                            CameraSelector.DEFAULT_BACK_CAMERA,
-                            CameraSelector.DEFAULT_FRONT_CAMERA
+                            CameraSelector.DEFAULT_BACK_CAMERA to "Kamera belakang"
                         )
                     }
 
                 var bound = false
-                for (selector in selectors) {
+                for ((selector, namaKamera) in pilihan) {
                     try {
+                        // Use case dibuat ulang tiap percobaan;
+                        // yang gagal bind sebagian tidak dipakai lagi.
+                        val preview = Preview.Builder().build().also {
+                            it.setSurfaceProvider(previewView.surfaceProvider)
+                        }
+                        val analysis = ImageAnalysis.Builder()
+                            .setBackpressureStrategy(
+                                ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
+                            )
+                            .setTargetResolution(
+                                if (mode == MODE_FACE) Size(1600, 1200)
+                                else Size(1280, 720)
+                            )
+                            .build()
+                        when (mode) {
+                            MODE_COLOR -> analysis.setAnalyzer(
+                                cameraExecutor,
+                                ColorAnalyzer(
+                                    onResult = { handleColorResult(it) },
+                                    onError = {
+                                        umumkan(
+                                            "Deteksi warna gagal membaca kamera. " +
+                                                "Kembali lalu masuk lagi.",
+                                            penting = true
+                                        )
+                                    }
+                                )
+                            )
+                            MODE_FACE -> {
+                                val fa = FaceAnalyzer(
+                                    this,
+                                    onResult = { handleFaceResult(it) },
+                                    onError = {
+                                        umumkan(
+                                            "Deteksi wajah gagal. " +
+                                                "Kembali lalu masuk lagi.",
+                                            penting = true
+                                        )
+                                    }
+                                )
+                                faceAnalyzer?.close()
+                                faceAnalyzer = fa
+                                analysis.setAnalyzer(cameraExecutor, fa)
+                            }
+                            else -> {
+                                val ma = MoneyAnalyzer(
+                                    this,
+                                    onResult = { handleMoneyResult(it) },
+                                    onError = {
+                                        umumkan(
+                                            "Pengenal uang gagal. " +
+                                                "Kembali lalu masuk lagi.",
+                                            penting = true
+                                        )
+                                    }
+                                )
+                                moneyAnalyzer?.close()
+                                moneyAnalyzer = ma
+                                analysis.setAnalyzer(cameraExecutor, ma)
+                            }
+                        }
+                        provider.unbindAll()
                         camera = provider.bindToLifecycle(
                             this, selector, preview, analysis
                         )
+                        kameraTerpasang = namaKamera
                         bound = true
                         break
                     } catch (_: Exception) {
-                        // coba selector berikutnya
+                        camera = null
                     }
                 }
 
                 if (!bound) {
-                    statusText.text = "Kamera tidak tersedia di perangkat ini"
+                    tampilkanGalatKamera(
+                        "Kamera yang dipilih tidak tersedia. " +
+                            "Ubah pilihan kamera di Pengaturan atau coba lagi."
+                    )
                     return@addListener
                 }
 
+                sembunyikanTombolGalat()
                 applyFlashMode()
                 startAutofocusLoop()
-            } catch (e: Exception) {
-                statusText.text = "Gagal membuka kamera: ${e.message}"
+                if (!modeDiumumkan) {
+                    modeDiumumkan = true
+                    val petunjuk = when (mode) {
+                        MODE_COLOR -> "Deteksi Warna. Arahkan kamera ke benda."
+                        MODE_FACE -> {
+                            val foto = if (settingsManager.autoCaptureFace) {
+                                "Foto otomatis aktif."
+                            } else {
+                                "Foto otomatis nonaktif."
+                            }
+                            "Deteksi Wajah. $foto"
+                        }
+                        else -> "Cek Uang. Arahkan kamera ke uangnya."
+                    }
+                    umumkan("$petunjuk ${kameraTerpasang ?: ""}".trim())
+                }
+                // Penjaga diam: kamera terpasang tetapi tidak ada
+                // hasil analisis sama sekali.
+                focusHandler.postDelayed({
+                    if (!tertutup && camera != null && !hasilPertamaDiterima) {
+                        umumkan(
+                            "Kamera belum memberi gambar. " +
+                                "Kembali lalu masuk lagi.",
+                            penting = true
+                        )
+                    }
+                }, 6000L)
+            } catch (_: Exception) {
+                tampilkanGalatKamera(
+                    "Gagal membuka kamera. Ketuk Coba lagi."
+                )
             }
         }, ContextCompat.getMainExecutor(this))
     }
@@ -276,121 +492,185 @@ class CameraActivity : AppCompatActivity() {
 
     private fun applyFlashMode() {
         val cam = camera ?: return
-        if (!cam.cameraInfo.hasFlashUnit()) return
-        when (settingsManager.flashMode) {
-            SettingsManager.FLASH_ON -> cam.cameraControl.enableTorch(true)
-            SettingsManager.FLASH_OFF -> cam.cameraControl.enableTorch(false)
-            else -> cam.cameraControl.enableTorch(false)
+        if (!cam.cameraInfo.hasFlashUnit()) {
+            if (settingsManager.flashMode != SettingsManager.FLASH_OFF &&
+                !flashTidakTersediaDiumumkan
+            ) {
+                flashTidakTersediaDiumumkan = true
+                runOnUiThread { flashStatusText.text = "Flash tidak tersedia" }
+                speechManager.speak("Flash tidak tersedia di kamera ini.")
+            }
+            return
         }
+        updateFlashIndicator()
+        val nyala = settingsManager.flashMode == SettingsManager.FLASH_ON
+        torchMenyala = nyala
+        torchTerakhirBerubah = System.currentTimeMillis()
+        cam.cameraControl.enableTorch(nyala)
     }
 
     private fun updateTorchForBrightness(luminance: Float) {
         if (settingsManager.flashMode != SettingsManager.FLASH_AUTO) return
         val cam = camera ?: return
         if (!cam.cameraInfo.hasFlashUnit()) return
-        runOnUiThread {
-            cam.cameraControl.enableTorch(luminance < DARK_LUMINANCE)
+        // Histeresis + tahan minimum supaya flash tidak berkedip.
+        val now = System.currentTimeMillis()
+        if (now - torchTerakhirBerubah < 3000L) return
+        val target = when {
+            luminance < DARK_LUMINANCE -> true
+            luminance > BRIGHT_LUMINANCE -> false
+            else -> torchMenyala
         }
+        if (target == torchMenyala) return
+        torchMenyala = target
+        torchTerakhirBerubah = now
+        runOnUiThread { cam.cameraControl.enableTorch(target) }
     }
 
     // ================= Hasil analisis =================
 
     private fun handleColorResult(result: ColorAnalyzer.ColorResult) {
-        // Teks di layar selalu diperbarui; suara hanya bila warna
-        // berubah dan nama yang sama bertahan 2 laporan berurutan.
-        // Warna yang tidak berubah tidak diucapkan berulang.
+        hasilPertamaDiterima = true
         runOnUiThread { statusText.text = "Warna ${result.name} (${result.hex})" }
         updateTorchForBrightness(result.luminance)
-        val name = result.name
-        if (name == lastSpokenColor) {
-            pendingColor = null
-            pendingColorCount = 0
-            return
-        }
-        if (name == pendingColor) {
-            pendingColorCount++
-        } else {
-            pendingColor = name
-            pendingColorCount = 1
-        }
-        if (pendingColorCount >= 2) {
-            lastSpokenColor = name
-            pendingColor = null
-            pendingColorCount = 0
-            speechManager.speak("Warna ${name.lowercase()}.")
+        // Jendela 3 laporan: nama terbanyak diucapkan. Warna di
+        // tepi dua benda tidak lagi diam karena berosilasi.
+        synchronized(jendelaWarna) {
+            jendelaWarna.addLast(result.name)
+            while (jendelaWarna.size > 3) jendelaWarna.removeFirst()
+            val dominan = LogikaFitur.dominanJendela(jendelaWarna.toList())
+                ?: return
+            if (dominan != lastSpokenColor) {
+                lastSpokenColor = dominan
+                hasilTerakhir = "Warna ${dominan.lowercase()}."
+                speechManager.speak(hasilTerakhir)
+            }
         }
     }
 
     private fun handleMoneyResult(result: MoneyAnalyzer.MoneyResult) {
+        hasilPertamaDiterima = true
         val now = System.currentTimeMillis()
         updateTorchForBrightness(result.luminance)
         if (result.amount != null) {
-            // Nominal terkonfirmasi model gambar: ucapkan hanya bila
-            // BERUBAH (atau pertama kali), supaya nominal yang sama
-            // tidak diulang-ulang selama uang dipegang.
+            frameTanpaKonfirmasi = 0
+            uangTerlihatDiumumkan = true
             val msg = result.spoken
             runOnUiThread { statusText.text = msg }
+            hasilTerakhir = msg
             if (result.amount != lastSpokenAmount) {
                 lastSpokenAmount = result.amount
                 lastGuidanceSpoken = null
+                // Nominal memotong panduan yang sedang bicara.
                 speechManager.speak(msg)
             }
             return
         }
-        // Belum terkonfirmasi: tampilkan "belum terbaca" di layar
-        // selalu; ucapkan bila panduannya BERUBAH (dan sudah lewat
-        // 4 detik), atau bila panduan yang sama sudah lewat 5 detik
-        // sejak terakhir diucapkan — supaya pengguna yang tidak
-        // mendengar tetap diingatkan sesekali, tapi tidak berisik.
-        val guide = result.guidance
-        runOnUiThread { statusText.text = guide }
-        val timeSince = now - lastGuidanceSpeakTime
-        if (guide.isNotEmpty() && timeSince >= GUIDANCE_INTERVAL_MS &&
-            (guide != lastGuidanceSpoken || timeSince >= 5000)
-        ) {
-            lastGuidanceSpoken = guide
-            lastGuidanceSpeakTime = now
-            speechManager.speak(guide)
-        }
-        // Uang hilang dari frame: reset supaya nominal bisa
-        // diucapkan lagi saat uang kembali terlihat.
-        if (!result.noteVisible) {
+        frameTanpaKonfirmasi++
+        // Nominal sama boleh diucapkan lagi sesudah uang diganti:
+        // beberapa frame tanpa konfirmasi mereset ingatan ucap.
+        if (!result.noteVisible || frameTanpaKonfirmasi >= 10) {
             lastSpokenAmount = null
+            if (!result.noteVisible) uangTerlihatDiumumkan = false
+        }
+        // Uang mulai terlihat: satu umpan balik singkat supaya Bos
+        // tahu kamera sudah mengarah benar dan aplikasi berusaha.
+        if (result.terlihatBelumTerbaca && !uangTerlihatDiumumkan) {
+            uangTerlihatDiumumkan = true
+            lastGuidanceSpeakTime = now
+            speechManager.speak("Uang terlihat, tahan sebentar.")
+            runOnUiThread { statusText.text = "Uang terlihat, tahan sebentar." }
+            return
+        }
+        val panduan = when {
+            result.luminance < 0.18f ->
+                "Gelap, tambah cahaya atau nyalakan flash."
+            result.terlihatBelumTerbaca -> listOf(
+                "Belum terbaca, tahan uangnya.",
+                "Belum terbaca, dekatkan uangnya.",
+                "Belum terbaca, luruskan uangnya."
+            )[panduanKe % 3]
+            else -> "Belum terbaca, arahkan kamera ke uangnya."
+        }
+        runOnUiThread { statusText.text = panduan }
+        hasilTerakhir = panduan
+        val jeda = if (result.luminance < 0.18f) 8000L else GUIDANCE_INTERVAL_MS
+        if (now - lastGuidanceSpeakTime >= jeda) {
+            lastGuidanceSpoken = panduan
+            lastGuidanceSpeakTime = now
+            panduanKe++
+            if (result.luminance < 0.18f) gelapTerakhirDiumumkan = now
+            speechManager.speak(panduan)
         }
     }
 
     private fun handleFaceResult(result: FaceAnalyzer.FaceResult) {
+        hasilPertamaDiterima = true
         val msg = buildFaceMessage(result)
         runOnUiThread { statusText.text = msg }
-        speakThrottled(msg)
-        updateTorchForBrightness(result.luminance)
-
-        // Fokus tambahan saat wajah terdeteksi
-        if (result.count > 0) {
-            triggerFocusOnFace(result.faceCenterX, result.faceCenterY)
+        hasilTerakhir = msg
+        val now = System.currentTimeMillis()
+        // Ucapkan bila berubah; pengingat jarang bila tetap sama.
+        if (msg != pesanWajahTerakhir ||
+            now - pesanWajahTerakhirPada >= 15000L
+        ) {
+            pesanWajahTerakhir = msg
+            pesanWajahTerakhirPada = now
+            speechManager.speak(msg)
         }
-
+        updateTorchForBrightness(result.luminance)
+        if (result.count > 0) {
+            val cx = if (kameraTerpasang == "Kamera depan") {
+                1f - result.faceCenterX
+            } else {
+                result.faceCenterX
+            }
+            triggerFocusOnFace(cx.coerceIn(0f, 1f), result.faceCenterY.coerceIn(0f, 1f))
+        }
         if (!settingsManager.autoCaptureFace) return
-
         when (settingsManager.faceCaptureMode) {
             SettingsManager.CAPTURE_ONCE -> handleSmartCapture(result)
             else -> handleRepeatCapture(result)
         }
     }
 
+    private fun mintaFoto() {
+        if (simpanSedangBerjalan) return
+        permintaanFotoPada = System.currentTimeMillis()
+        faceAnalyzer?.captureNextFrame = true
+    }
+
+    private fun permintaanFotoKedaluwarsa() {
+        if (permintaanFotoPada > 0 &&
+            System.currentTimeMillis() - permintaanFotoPada > 2000L
+        ) {
+            faceAnalyzer?.captureNextFrame = false
+            permintaanFotoPada = 0L
+        }
+    }
+
     private fun handleSmartCapture(result: FaceAnalyzer.FaceResult) {
-        // 1) Simpan bitmap bila datang dari permintaan sebelumnya
+        permintaanFotoKedaluwarsa()
         if (result.faceBitmap != null) {
-            saveFacePhoto(result.faceBitmap, result.rotationDegrees, result.faceBox)
-            lastCapturedFaceX = result.faceCenterX
-            lastCapturedFaceY = result.faceCenterY
-            hasCaptured = true
-            faceLostTime = 0L
+            permintaanFotoPada = 0L
+            val berhasil = saveFacePhoto(
+                result.faceBitmap, result.rotationDegrees, result.faceBox
+            )
+            if (berhasil) {
+                lastCapturedFaceX = result.faceCenterX
+                lastCapturedFaceY = result.faceCenterY
+                hasCaptured = true
+                faceLostTime = 0L
+            } else {
+                // Gagal simpan dicoba lagi pada posisi yang sama,
+                // terbatas supaya tidak berputar selamanya.
+                hasCaptured = gagalSimpanBerurutan >= 3
+            }
             return
         }
-
-        // 2) Tidak ada wajah → reset setelah wajah hilang >1,5 detik
         if (result.count == 0) {
+            faceAnalyzer?.captureNextFrame = false
+            permintaanFotoPada = 0L
             if (hasCaptured) {
                 val now = System.currentTimeMillis()
                 if (faceLostTime == 0L) {
@@ -398,119 +678,169 @@ class CameraActivity : AppCompatActivity() {
                 } else if (now - faceLostTime > FACE_LOST_RESET_MS) {
                     hasCaptured = false
                     faceLostTime = 0L
+                    gagalSimpanBerurutan = 0
                 }
             }
             return
         }
-
-        // 3) Ada wajah
         faceLostTime = 0L
-
         if (!hasCaptured) {
-            faceAnalyzer?.captureNextFrame = true
+            mintaFoto()
         } else if (result.faceCenterX >= 0f && result.faceCenterY >= 0f) {
             val dx = result.faceCenterX - lastCapturedFaceX
             val dy = result.faceCenterY - lastCapturedFaceY
-            val dist = sqrt(dx * dx + dy * dy)
-            if (dist > MOVEMENT_THRESHOLD) {
+            if (sqrt(dx * dx + dy * dy) > MOVEMENT_THRESHOLD) {
                 hasCaptured = false
-                faceAnalyzer?.captureNextFrame = true
+                gagalSimpanBerurutan = 0
+                mintaFoto()
             }
         }
     }
 
     private fun handleRepeatCapture(result: FaceAnalyzer.FaceResult) {
+        permintaanFotoKedaluwarsa()
         if (result.faceBitmap != null) {
-            saveFacePhoto(result.faceBitmap, result.rotationDegrees, result.faceBox)
+            permintaanFotoPada = 0L
+            if (saveFacePhoto(
+                    result.faceBitmap, result.rotationDegrees, result.faceBox
+                )
+            ) {
+                lastCaptureTime = System.currentTimeMillis()
+            }
             return
         }
-        if (result.count == 0) return
-        val now = System.currentTimeMillis()
-        if (now - lastCaptureTime >= CAPTURE_INTERVAL_MS) {
-            lastCaptureTime = now
-            faceAnalyzer?.captureNextFrame = true
+        if (result.count == 0) {
+            faceAnalyzer?.captureNextFrame = false
+            permintaanFotoPada = 0L
+            return
+        }
+        if (System.currentTimeMillis() - lastCaptureTime >= CAPTURE_INTERVAL_MS) {
+            mintaFoto()
         }
     }
 
     private fun buildFaceMessage(result: FaceAnalyzer.FaceResult): String {
+        // Hanya jumlah wajah: detektor PLA tidak menilai senyum
+        // atau mata tertutup, jadi tidak diucapkan.
         if (result.count == 0) return "Tidak ada wajah"
-        val sb = StringBuilder()
-        sb.append("${result.count} wajah terdeteksi")
-        if (result.smiling) sb.append(", tersenyum")
-        if (!result.eyesOpen) sb.append(", mata tertutup")
-        return sb.toString()
+        return "${result.count} wajah terdeteksi"
     }
 
     // ================= Penyimpanan foto =================
 
-    private fun saveFacePhoto(bitmap: Bitmap, rotationDegrees: Int, faceBox: RectF?) {
-        try {
-            // Edit otomatis oleh aplikasi sendiri (tegakkan, potong
-            // berpusat wajah, terang/warna dirapikan) supaya foto
-            // yang tersimpan siap langsung dibagikan. Bila edit
-            // gagal, simpan foto aslinya.
-            val prepared = if (settingsManager.autoEditPhoto) {
+    /**
+     * Menjadwalkan edit+simpan di latar. Mengembalikan true bila
+     * pekerjaan diterima; hasil akhir diumumkan dari latar.
+     * Untuk logika sekali-per-posisi, penerimaan berarti posisi
+     * ini sudah ditangani; kegagalan diumumkan dan penghitung
+     * gagal menahan percobaan berputar.
+     */
+    private fun saveFacePhoto(
+        bitmap: Bitmap,
+        rotationDegrees: Int,
+        faceBox: RectF?
+    ): Boolean {
+        if (simpanSedangBerjalan) return false
+        simpanSedangBerjalan = true
+        saveExecutor.execute {
+            var berhasil = false
+            try {
+                berhasil = simpanFotoDiLatar(bitmap, rotationDegrees, faceBox)
+            } catch (_: OutOfMemoryError) {
                 try {
-                    PhotoEditor.edit(bitmap, rotationDegrees, faceBox)
-                } catch (_: Exception) {
-                    bitmap
+                    val kecil = scaleBitmapToMax(bitmap, 1280)
+                    berhasil = simpanFotoDiLatar(kecil, rotationDegrees, faceBox)
+                } catch (_: Throwable) {
+                    berhasil = false
                 }
-            } else {
-                bitmap
-            }
-            val scaled = scaleBitmapToMax(prepared, settingsManager.imageSize)
-
-            val ext: String
-            val mimeType: String
-            val compressFormat: Bitmap.CompressFormat
-            val quality: Int
-            when (settingsManager.imageFormat) {
-                SettingsManager.FORMAT_PNG -> {
-                    ext = "png"
-                    mimeType = "image/png"
-                    compressFormat = Bitmap.CompressFormat.PNG
-                    quality = 100
-                }
-                SettingsManager.FORMAT_WEBP -> {
-                    ext = "webp"
-                    mimeType = "image/webp"
-                    compressFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        Bitmap.CompressFormat.WEBP_LOSSY
-                    } else {
-                        @Suppress("DEPRECATION")
-                        Bitmap.CompressFormat.WEBP
+            } catch (_: Throwable) {
+                berhasil = false
+            } finally {
+                simpanSedangBerjalan = false
+                if (berhasil) {
+                    gagalSimpanBerurutan = 0
+                } else {
+                    gagalSimpanBerurutan++
+                    if (gagalSimpanBerurutan < 3) hasCaptured = false
+                    if (!tertutup) {
+                        runOnUiThread {
+                            statusText.text = getString(R.string.face_capture_failed)
+                            saveStatusText.text =
+                                getString(R.string.face_capture_failed)
+                        }
+                        speechManager.speakImportant(
+                            getString(R.string.face_capture_failed)
+                        )
                     }
-                    quality = 90
-                }
-                else -> {
-                    ext = "jpg"
-                    mimeType = "image/jpeg"
-                    compressFormat = Bitmap.CompressFormat.JPEG
-                    quality = 90
                 }
             }
+        }
+        return true
+    }
 
-            val fileName = "face_${System.currentTimeMillis()}.$ext"
-            val savedName = saveBitmapToPublicPictures(
-                scaled, fileName, mimeType, compressFormat, quality
-            ) ?: throw IllegalStateException("gagal menyimpan foto")
-
+    private fun simpanFotoDiLatar(
+        bitmap: Bitmap,
+        rotationDegrees: Int,
+        faceBox: RectF?
+    ): Boolean {
+        // Foto selalu tegak, edit aktif atau tidak, edit berhasil
+        // atau gagal.
+        val tegak = PhotoEditor.rotateUpright(bitmap, rotationDegrees)
+        var editGagal = false
+        val prepared = if (settingsManager.autoEditPhoto) {
+            try {
+                PhotoEditor.edit(bitmap, rotationDegrees, faceBox)
+            } catch (_: Throwable) {
+                editGagal = true
+                tegak
+            }
+        } else {
+            tegak
+        }
+        val scaled = scaleBitmapToMax(prepared, settingsManager.imageSize)
+        val ext: String
+        val mimeType: String
+        val compressFormat: Bitmap.CompressFormat
+        val quality: Int
+        when (settingsManager.imageFormat) {
+            SettingsManager.FORMAT_PNG -> {
+                ext = "png"; mimeType = "image/png"
+                compressFormat = Bitmap.CompressFormat.PNG; quality = 100
+            }
+            SettingsManager.FORMAT_WEBP -> {
+                ext = "webp"; mimeType = "image/webp"
+                compressFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Bitmap.CompressFormat.WEBP_LOSSY
+                } else {
+                    @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
+                }
+                quality = 90
+            }
+            else -> {
+                ext = "jpg"; mimeType = "image/jpeg"
+                compressFormat = Bitmap.CompressFormat.JPEG; quality = 90
+            }
+        }
+        val fileName = "face_${System.currentTimeMillis()}.$ext"
+        val savedName = saveBitmapToPublicPictures(
+            scaled, fileName, mimeType, compressFormat, quality
+        ) ?: return false
+        if (!tertutup) {
+            val pesan = if (editGagal) {
+                "Foto tegak tersimpan. Edit otomatis gagal."
+            } else {
+                getString(R.string.face_captured)
+            }
+            hasilTerakhir = pesan
             runOnUiThread {
-                statusText.text = getString(R.string.face_captured) + " — " + savedName
-                // Hasil simpan foto sebagai live region sopan
-                // (Standar Akses PLA): pembaca layar Bos
-                // mengumumkannya dan teksnya bisa difokus ulang.
+                statusText.text = "$pesan — $savedName"
                 saveStatusText.text =
                     "Foto tersimpan di Pictures/PLA Mata Netra, $savedName"
             }
-            speechManager.speak(getString(R.string.face_captured))
-        } catch (_: Exception) {
-            runOnUiThread {
-                statusText.text = getString(R.string.face_capture_failed)
-                saveStatusText.text = getString(R.string.face_capture_failed)
-            }
-            speechManager.speak(getString(R.string.face_capture_failed))
+            speechManager.speakImportant(pesan)
+            pesanWajahTerakhirPada = System.currentTimeMillis()
         }
+        return true
     }
 
     /**
@@ -553,7 +883,10 @@ class CameraActivity : AppCompatActivity() {
                 val done = ContentValues().apply {
                     put(MediaStore.Images.Media.IS_PENDING, 0)
                 }
-                contentResolver.update(uri, done, null, null)
+                if (contentResolver.update(uri, done, null, null) <= 0) {
+                    contentResolver.delete(uri, null, null)
+                    return null
+                }
                 return fileName
             } catch (_: Exception) {
                 try {
@@ -574,8 +907,13 @@ class CameraActivity : AppCompatActivity() {
         if (!dir.exists() && !dir.mkdirs()) return null
         val file = File(dir, fileName)
         return try {
-            FileOutputStream(file).use { bitmap.compress(format, quality, it) }
-            fileName
+            val ok = FileOutputStream(file).use {
+                bitmap.compress(format, quality, it)
+            }
+            if (ok && file.length() > 0) fileName else {
+                file.delete()
+                null
+            }
         } catch (_: Exception) {
             null
         }
@@ -593,19 +931,14 @@ class CameraActivity : AppCompatActivity() {
 
     // ================= Utilitas =================
 
-    @Synchronized
-    private fun speakThrottled(text: String) {
-        val now = System.currentTimeMillis()
-        if (now - lastSpeakTime < SPEAK_INTERVAL_MS) return
-        lastSpeakTime = now
-        speechManager.speak(text)
-    }
-
     override fun onDestroy() {
-        super.onDestroy()
+        tertutup = true
         focusHandler.removeCallbacks(focusRunnable)
-        cameraExecutor.shutdown()
+        faceAnalyzer?.close()
         moneyAnalyzer?.close()
+        cameraExecutor.shutdown()
+        saveExecutor.shutdown()
         speechManager.shutdown()
+        super.onDestroy()
     }
 }

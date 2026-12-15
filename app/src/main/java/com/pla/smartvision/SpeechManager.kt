@@ -5,51 +5,91 @@ import android.speech.tts.TextToSpeech
 import java.util.Locale
 
 /**
- * Wrapper TTS sederhana, default Bahasa Indonesia, fallback ke English
- * bila bahasa Indonesia tidak tersedia.
+ * Suara aplikasi berbahasa Indonesia. Ucapan biasa memotong ucapan
+ * lama supaya hasil terbaru langsung terdengar. Ucapan penting
+ * (foto tersimpan, galat) mengantre sesudah ucapan yang sedang
+ * berjalan supaya tidak hilang tertimpa pesan berkala.
+ *
+ * Bila mesin suara gagal, [onUnavailable] dipanggil sekali supaya
+ * layar dapat mengumumkan lewat pembaca layar; aplikasi tidak
+ * diam tanpa penjelasan.
  */
-class SpeechManager(context: Context) {
-
+class SpeechManager(
+    context: Context,
+    private val onUnavailable: (() -> Unit)? = null
+) {
     private var tts: TextToSpeech? = null
-    private var ready = false
-    private var pendingText: String? = null
+    @Volatile private var ready = false
+    @Volatile private var closed = false
+    @Volatile private var failed = false
+    private val pending = ArrayDeque<Pair<String, Boolean>>()
 
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                val res = tts?.setLanguage(Locale("id", "ID"))
-                if (res == TextToSpeech.LANG_MISSING_DATA ||
-                    res == TextToSpeech.LANG_NOT_SUPPORTED
-                ) {
-                    tts?.language = Locale.US
+            synchronized(this) {
+                if (closed) return@synchronized
+                if (status == TextToSpeech.SUCCESS) {
+                    val res = tts?.setLanguage(Locale("id", "ID"))
+                    if (res == TextToSpeech.LANG_MISSING_DATA ||
+                        res == TextToSpeech.LANG_NOT_SUPPORTED
+                    ) {
+                        tts?.language = Locale.US
+                    }
+                    tts?.setSpeechRate(0.95f)
+                    ready = true
+                    val antre = pending.toList()
+                    pending.clear()
+                    antre.forEach { (teks, penting) -> ucap(teks, penting) }
+                } else if (!failed) {
+                    failed = true
+                    pending.clear()
+                    onUnavailable?.invoke()
                 }
-                tts?.setSpeechRate(0.95f)
-                ready = true
-                pendingText?.let { speak(it) }
-                pendingText = null
             }
         }
     }
 
     @Synchronized
-    fun speak(text: String) {
+    fun speak(text: String) = kirim(text, false)
+
+    @Synchronized
+    fun speakImportant(text: String) = kirim(text, true)
+
+    private fun kirim(text: String, penting: Boolean) {
+        if (closed || text.isBlank()) return
         if (!ready) {
-            pendingText = text
+            if (!failed) {
+                // Simpan beberapa ucapan awal, bukan hanya yang
+                // terakhir, supaya pengumuman versi/mode tidak
+                // tertimpa hasil pertama.
+                if (pending.size >= 4) pending.removeFirst()
+                pending.addLast(text to penting)
+            }
             return
         }
-        tts?.speak(
+        ucap(text, penting)
+    }
+
+    private fun ucap(text: String, penting: Boolean) {
+        val hasil = tts?.speak(
             text,
-            TextToSpeech.QUEUE_FLUSH,
+            if (penting) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH,
             null,
-            "smartvision-${System.currentTimeMillis()}"
+            "pla-${System.nanoTime()}"
         )
+        if (hasil == TextToSpeech.ERROR && !failed) {
+            failed = true
+            onUnavailable?.invoke()
+        }
     }
 
     @Synchronized
     fun shutdown() {
+        closed = true
+        ready = false
+        pending.clear()
         tts?.stop()
         tts?.shutdown()
         tts = null
-        ready = false
     }
 }

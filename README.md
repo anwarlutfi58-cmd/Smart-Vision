@@ -6,6 +6,44 @@ deteksi wajah yang diucapkan, foto wajah otomatis ke folder
 kertas rupiah dari gambar yang tercetak di uang itu, lalu membacakan
 nominalnya dengan suara. Semua pemrosesan di HP, tanpa internet.
 
+## Deteksi wajah mandiri: BlazeFace PLA
+
+Deteksi wajah tidak lagi memakai ML Kit. Modelnya BlazeFace
+short-range tertanam di assets
+(`blaze_face_short_range.tflite`, 229.746 byte, dari
+MediaPipe/Google, lisensi Apache-2.0, berkas tidak diubah;
+atribusi dan SHA-256 di
+`app/src/main/assets/NOTICE-blaze-face.txt`), dijalankan
+TensorFlow Lite yang sama dengan model uang, di HP tanpa
+internet. Semua pra/pasca-proses tulisan sendiri di
+`PlaFaceDetector.kt`: frame ditegakkan sesuai rotasi kamera,
+di-letterbox 128×128 tanpa distorsi (padding abu-abu 114),
+dinormalisasi [-1,1], lalu 896 anchor SSD di-decode, skor
+sigmoid, dan kotak dobel dilebur NMS berbobot (IoU 0,3).
+Gambar utuh dipindai pada ambang 0,5, ditambah empat ubin
+62,5% yang tumpang tindih pada ambang 0,7 supaya wajah
+kelompok yang lebih kecil ikut terdeteksi.
+Hasilnya jumlah wajah, kotak wajah terbesar ternormalisasi
+pada gambar tegak untuk foto otomatis dan edit foto, titik
+tengah wajah, dan enam titik kunci kasar.
+
+Batas jujur: model ini dirancang untuk wajah dekat kamera
+(kurang dari ±2 meter, sisi kotak minimal ±20% gambar).
+Pemindaian ubin membantu wajah kelompok yang lebih kecil,
+tetapi wajah jauh sangat kecil, tertutup berat, atau profil
+ekstrem tetap bisa tidak terdeteksi, jadi jumlah wajah
+kelompok jauh bisa kurang dari sebenarnya. **Senyum dan mata tertutup tidak lagi
+diucapkan**: detektor hanya memberi satu titik kasar per mata
+dan satu titik mulut, tidak cukup untuk menyimpulkan senyum
+atau mata tertutup dengan jujur. Fitur itu menunggu
+pengklasifikasi kecil buatan sendiri di atas potongan wajah;
+aplikasi memilih tidak mengucapkannya daripada mengarang.
+Tidak ada ML Kit Google yang tersisa di aplikasi. Hasil
+pengukuran detektor wajah dekat: foto diri satu wajah 46/46
+tepat satu wajah, strata dekat recall 59/60 dan jumlah tepat
+59/60 pada subset validasi WIDER FACE; wajah kerumunan sangat
+kecil tetap batas jujurnya.
+
 ## Cek Uang profesional: kenali uang dari gambarnya
 
 Pengguna cukup mengarahkan kamera ke uangnya di mana saja di frame —
@@ -23,14 +61,16 @@ gambar yang tercetak di uang itu, terutama potret pahlawannya:
 | Rp75.000 | Soekarno–Hatta (uang peringatan 2020) |
 | Rp100.000 | Soekarno–Hatta |
 
-Cara kerja (`MoneyAnalyzer.kt`, satu frame tiap ~1 detik):
+Cara kerja (`MoneyAnalyzer.kt`, satu frame tiap 300 ms):
 
-1. **Letterbox persegi panjang:** frame ditegakkan, lalu di-letterbox ke
-   320×160 (rasio uang 2,25:1 dipertahankan, padding abu-abu) — sama
-   persis dengan pelatihan — supaya model melihat uangnya utuh dan
-   tegak, bukan terdistorsi persegi. Klasifikasi dilakukan dua kali
-   (asli + putar 180°) dan logitnya dirata-rata, jadi uang terbalik
-   tetap dikenali.
+1. **Dua pandangan:** frame ditegakkan, lalu dilihat sebagai
+   letterbox polos 320×160 dan sebagai hasil pelurusan kontur
+   uang buatan sendiri (`PlaRektifikasi.kt`: tepi, convex hull,
+   quad, warp bilinear, tanpa OpenCV/Google). Masing-masing
+   diklasifikasi tegak dan putar 180°, empat logit dirata-rata.
+   Pandangan kedua menaikkan bingkai kamera realistis turunan
+   dari 24/56 menjadi 39/56 benar dan Rp20.000 dari 3/8 menjadi
+   7/8, tanpa menurunkan set standar.
 2. **Model TFLite (penentu utama):** MobileNetV2, klasifikasi gambar
    8 kelas (7 nominal + `bukan_uang`), keluaran logit. Logit diubah
    jadi keyakinan dengan **temperature scaling** (kalibrasi, T = 0,5
@@ -42,17 +82,17 @@ Cara kerja (`MoneyAnalyzer.kt`, satu frame tiap ~1 detik):
    0,85 dan margin pasangan 0,25. Bila tidak yakin, aplikasi berkata
    "Belum terbaca, arahkan kamera ke uangnya." — tidak mengarang,
    tidak menebak; lebih baik belum terbaca daripada salah nominal.
-3. **OCR angka (pemeriksa diam-diam):** bila model ragu (keyakinan
-   ≥ 0,50 tapi belum lolos aturan bicara), OCR ML Kit dipakai diam-diam
-   untuk mengonfirmasi — hanya bila OCR membaca nominal yang sama
-   dengan prediksi model, nominal itu diakui. Bila model lolos aturan
-   bicara, OCR dipakai sebagai **veto** diam-diam: bila OCR membaca
-   jelas nominal lain, prediksi model tidak diucapkan (lebih aman
-   belum terbaca daripada salah nominal).
-4. **Rp75.000:** model tidak punya kelas 75000 (uang peringatan, tidak
-   ada di dataset latih). Bila model memprediksi 100000 — uang yang
-   gambarnya sama-sama Soekarno-Hatta — dan OCR diam-diam membaca 75000,
-   yang diucapkan adalah 75000.
+3. **Tanpa OCR:** veto/konfirmasi OCR ML Kit dilepas karena bisa
+   membungkam nominal yang benar, termasuk Rp20.000, bila angka
+   salah dibaca. Keselamatan dijaga dua pandangan, ambang/margin,
+   dan stabil 2 frame cepat; jalur segera 1 frame hanya untuk
+   keyakinan ≥ 0,995, margin ≥ 0,90, di luar pasangan sulit.
+4. **Rp75.000:** model pemeriksa 9 kelas buatan sendiri
+   (`rupiah9_model.tflite`, 4.538.284 byte) hanya berjalan bila
+   kandidat utama 100000. p75000 ≥ 0,75 mengucapkan 75000,
+   p100000 ≥ 0,50 mempertahankan 100000, selain itu belum
+   terbaca. Pada 2 foto asli tahan dan 12 varian turunannya,
+   Rp75.000 terbaca 2/2 dan 12/12.
 
 ## Model: dilatih sendiri
 
@@ -91,10 +131,11 @@ terbaca benar, 7 salah ucap) — jadi yang dikirim float16.
 
 ### Akurasi terukur (jujur)
 
-Diukur dengan protokol aplikasi persis (letterbox + dua arah 180° +
-temperature + ambang/margin), satu frame tanpa OCR dan tanpa syarat
-2 frame — jadi ini batas bawah; OCR veto dan syarat 2 frame di
-aplikasi hanya menambah aman. "Benar ucap" = nominal benar dan lolos
+Angka model lama di bawah diukur satu frame. Hibrida dua
+pandangan mempertahankan validasi 120 benar ucap/0 salah/6 belum
+terbaca, independen 11/0/3, varian 65/2/17, dan menambah
+Rp75.000 terbaca. Dua salah ucap varian lama tetap ada dan
+disebut jujur, bukan diklaim nol mutlak. "Benar ucap" = nominal benar dan lolos
 aturan bicara; "salah ucap" = nominal salah tapi lolos aturan bicara;
 "belum terbaca" = aplikasi memilih diam daripada menebak.
 
@@ -113,8 +154,7 @@ aturan bicara; "salah ucap" = nominal salah tapi lolos aturan bicara;
 - **Varian uji independen (84 kasus: foto asli diputar ±20°,
   digelapkan/diterangkan, dikecilkan): akurasi 84,5%**, benar ucap 65,
   salah ucap 2 (Rp1.000 dan Rp5.000 terbaca Rp2.000 dengan sangat
-  yakin — di aplikasi, veto OCR dan syarat 2 frame adalah pertahanan
-  berikutnya), belum terbaca 17.
+  yakin), belum terbaca 17.
 - Foto bukan uang (putih/abu-abu/hitam/noise/merah polos): 5/5 benar.
 
 ### Model jadi yang DITOLAK (tidak dipakai)

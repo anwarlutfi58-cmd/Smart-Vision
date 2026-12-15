@@ -84,7 +84,7 @@ object PhotoEditor {
         return bmp
     }
 
-    private fun rotateUpright(source: Bitmap, rotationDegrees: Int): Bitmap {
+    fun rotateUpright(source: Bitmap, rotationDegrees: Int): Bitmap {
         val deg = ((rotationDegrees % 360) + 360) % 360
         if (deg == 0) return source
         val matrix = Matrix().apply { postRotate(deg.toFloat()) }
@@ -160,8 +160,19 @@ object PhotoEditor {
         val eyeY = faceT + faceH * 0.38f
         var left = (faceL + faceR) / 2f - cropW / 2f
         var top = eyeY - cropH / 3f
-        left = left.coerceIn(expR - cropW, expL)
-        top = top.coerceIn(expB - cropH, expT)
+        // Rentang jepit tidak boleh terbalik. Pada selfie dekat,
+        // perluasan aman lebih lebar daripada jendela potong;
+        // dalam keadaan itu wajah sendiri yang wajib muat dan
+        // perluasan dipakai sebisa mungkin, bukan galat.
+        val kiriMin = minOf(expR - cropW, expL)
+        val kiriMaks = maxOf(expR - cropW, expL)
+        val atasMin = minOf(expB - cropH, expT)
+        val atasMaks = maxOf(expB - cropH, expT)
+        left = left.coerceIn(kiriMin, kiriMaks)
+        top = top.coerceIn(atasMin, atasMaks)
+        // Wajah sendiri tidak boleh terpotong.
+        left = left.coerceIn(faceR - cropW, faceL)
+        top = top.coerceIn(faceB - cropH, faceT)
         left = left.coerceIn(0f, max(0f, w - cropW))
         top = top.coerceIn(0f, max(0f, h - cropH))
 

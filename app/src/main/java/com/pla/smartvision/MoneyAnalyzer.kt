@@ -7,10 +7,8 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import org.tensorflow.lite.Interpreter
+import java.io.Closeable
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -18,105 +16,65 @@ import java.nio.channels.FileChannel
 import kotlin.math.exp
 
 /**
- * Cek Uang profesional: mengenali uang dari GAMBAR yang tercetak di
- * uang itu (terutama potret pahlawannya) — bukan dari angka yang harus
- * dibidik, bukan dari warna. Pengguna tunanetra cukup mengarahkan
- * kamera ke uangnya di mana saja di frame, tegak atau terbalik.
+ * Cek Uang PLA: mengenali uang dari GAMBAR/DESAIN yang tercetak
+ * pada uang itu, potret dan rancangannya. Bukan membidik angka,
+ * bukan menebak warna, dan bukan memeriksa keaslian uang.
  *
- * Cara kerja, on-device tanpa internet, tiap ~1 detik satu frame:
+ * Dua model buatan sendiri berjalan di HP tanpa internet dan
+ * tanpa ML Kit Google:
  *
- * 1) MODEL TFLITE (penentu utama): MobileNetV2 yang dilatih ana
- *    sendiri pada foto-foto uang rupiah asli — 8 kelas: 1000, 2000,
- *    5000, 10000, 20000, 50000, 100000, dan "bukan_uang". Frame
- *    di-LETTERBOX ke persegi panjang 320x160 (rasio uang 2,25:1
- *    dipertahankan, padding abu-abu), sama persis dengan pelatihan,
- *    lalu diklasifikasi dua kali (asli + putar 180 derajat) dan
- *    logitnya dirata-rata, supaya uang terbalik tetap dikenali.
- *    Logit diubah jadi keyakinan dengan TEMPERATURE SCALING
- *    (kalibrasi, T dicari di set validasi) supaya angka keyakinan
- *    jujur. Nominal hanya diucapkan bila keyakinan terkalibrasi
- *    melewati ambang DAN selisih keyakinan tertinggi-kedua (margin)
- *    cukup DAN nominal yang sama terprediksi pada 2 frame berurutan.
- *    Pasangan yang mudah tertukar Rp50.000/Rp2.000 memakai ambang
- *    dan margin lebih ketat.
+ * 1. Model utama 8 kelas (1000 sampai 100000 + bukan_uang)
+ *    melihat dua pandangan tiap frame: letterbox polos dan hasil
+ *    pelurusan kontur uang [PlaRektifikasi], masing-masing tegak
+ *    dan putar 180 derajat. Empat logit dirata-rata. Pandangan
+ *    kedua terbukti menaikkan bingkai kamera realistis dari
+ *    24/56 menjadi 39/56 benar dan Rp20.000 dari 3/8 menjadi 7/8,
+ *    tanpa menurunkan set standar.
+ * 2. Model pemeriksa 9 kelas hanya berjalan bila kandidat utama
+ *    Rp100.000, untuk membedakan Rp75.000 yang gambarnya sama-sama
+ *    Soekarno-Hatta. p75000 >= 0,75 berarti ucapkan 75000,
+ *    p100000 >= 0,50 berarti tetap 100000, selain itu belum
+ *    terbaca. Ini menggantikan koreksi OCR lama.
  *
- * 2) OCR ANGKA (pemeriksa diam-diam, bukan yang harus dibidik):
- *    bila model ragu, angka OCR dipakai diam-diam untuk
- *    mengonfirmasi: hanya bila OCR membaca nominal yang SAMA dengan
- *    prediksi model, nominal itu diakui. Bila model YAKIN, OCR
- *    dipakai sebagai VETO diam-diam: bila OCR membaca jelas nominal
- *    yang BERBEDA, prediksi model tidak diucapkan (aplikasi berkata
- *    belum terbaca) — karena uang yang salah dibacakan lebih
- *    berbahaya daripada tidak terbaca. OCR tidak pernah berdiri
- *    sendiri dan tidak pernah meminta pengguna mencari angka.
- *
- * 3) Rp75.000: model TIDAK punya kelas 75000 (uang peringatan 2020,
- *    tidak ada di dataset latih). Bila model memprediksi 100000 —
- *    uang yang gambarnya sama-sama Soekarno-Hatta — OCR diperiksa
- *    diam-diam: bila OCR membaca 75000, yang diucapkan 75000.
- *
- * Bila tidak yakin, aplikasi berkata "Belum terbaca, arahkan kamera
- * ke uangnya." — tidak mengarang, tidak menebak.
- *
- * Batas jujur: aplikasi mengenali GAMBAR/DESAIN yang tercetak pada
- * uang, BUKAN memeriksa keaslian uang. Uang palsu yang gambarnya
- * sama akan terbaca sama. Butuh cahaya cukup dan uang cukup terlihat;
- * uang lusuh atau terlipat bisa tidak terbaca.
+ * Interval analisis 300 ms. Nominal diucapkan sesudah nominal
+ * sama lolos ambang+margin pada 2 frame berurutan, atau segera
+ * pada 1 frame hanya bila keyakinan >= 0,995, margin >= 0,90,
+ * dan bukan pasangan sulit Rp50.000/Rp2.000. Sesudah nominal
+ * terkonfirmasi, frame nominal sama berikutnya tetap melaporkan
+ * nominal itu, tidak membantahnya dengan "belum terbaca".
  */
 class MoneyAnalyzer(
     context: Context,
-    private val onResult: (MoneyResult) -> Unit
-) : ImageAnalysis.Analyzer {
+    private val onResult: (MoneyResult) -> Unit,
+    private val onError: (() -> Unit)? = null
+) : ImageAnalysis.Analyzer, Closeable {
 
     data class MoneyResult(
-        /** Nominal terkonfirmasi (stabil 2 frame), null bila belum. */
         val amount: Int?,
-        /** "Uang dua puluh ribu rupiah." bila amount != null. */
         val spoken: String,
-        /** Panduan / "belum terbaca", selalu ada bila amount null. */
         val guidance: String,
-        /** False hanya bila model yakin tidak ada uang di frame. */
         val noteVisible: Boolean,
-        /** Untuk flash otomatis. */
-        val luminance: Float
+        val luminance: Float,
+        /** Uang tampak tetapi belum lolos aturan ucap. */
+        val terlihatBelumTerbaca: Boolean = false
     )
 
     companion object {
-        val NOMINAL = intArrayOf(1000, 2000, 5000, 10000, 20000, 50000, 75000, 100000)
-
         private const val MODEL_FILE = "rupiah_model.tflite"
         private const val LABELS_FILE = "labels.txt"
-
-        // Kanvas letterbox, sama persis dengan pelatihan.
+        private const val MODEL9_FILE = "rupiah9_model.tflite"
+        private const val LABELS9_FILE = "labels9.txt"
         private const val INPUT_W = 320
         private const val INPUT_H = 160
         private const val PAD_GRAY = 114
-
-        // Kalibrasi keyakinan (temperature scaling), dicari di set
-        // validasi saat model dilatih. Lihat README.md.
         private const val TEMPERATURE = 0.5f
-
-        // Aturan bicara: ambang keyakinan terkalibrasi + margin
-        // top1-top2, lebih ketat untuk pasangan Rp50.000/Rp2.000.
         private const val CONFIRM_THRESHOLD = 0.75f
         private const val CONFIRM_THRESHOLD_HARD = 0.85f
         private const val MARGIN_MIN = 0.15f
         private const val MARGIN_MIN_HARD_PAIR = 0.25f
-        private const val OCR_CHECK_THRESHOLD = 0.50f
-        private const val NOT_READ =
-            "Belum terbaca, arahkan kamera ke uangnya."
-
-        private val WORD_AMOUNTS = listOf(
-            "TUJUH PULUH LIMA RIBU" to 75000,
-            "LIMA PULUH RIBU" to 50000,
-            "DUA PULUH RIBU" to 20000,
-            "SERATUS RIBU" to 100000,
-            "SEPULUH RIBU" to 10000,
-            "LIMA RIBU" to 5000,
-            "DUA RIBU" to 2000,
-            "SERIBU" to 1000
-        )
-
+        private const val SEGERA_KEYAKINAN = 0.995f
+        private const val SEGERA_MARGIN = 0.90f
+        private const val NOT_READ = "Belum terbaca, arahkan kamera ke uangnya."
         private val SPOKEN_NAMES = mapOf(
             1000 to "seribu",
             2000 to "dua ribu",
@@ -129,239 +87,159 @@ class MoneyAnalyzer(
         )
     }
 
-    private val labels: List<String> = loadLabels(context)
-    private val interpreter: Interpreter? = try {
-        Interpreter(loadModelFile(context))
+    private val labels = loadLabels(context, LABELS_FILE)
+    private val labels9 = loadLabels(context, LABELS9_FILE)
+    private val interpreter: Interpreter? = buatInterpreter(context, MODEL_FILE)
+    private val interpreter9: Interpreter? = buatInterpreter(context, MODEL9_FILE)
+    private val modelSiap: Boolean =
+        interpreter != null && labels.size == 8 &&
+            interpreter?.getOutputTensor(0)?.shape()?.last() == labels.size
+
+    private var lastAnalyzeTime = 0L
+    private val analyzeIntervalMs = 300L
+    @Volatile private var closed = false
+    private var kandidatTerakhir: Int? = null
+    private var terkonfirmasi: Int? = null
+    private var gagalBerurutan = 0
+    private var galatDiumumkan = false
+
+    private fun loadLabels(context: Context, nama: String): List<String> = try {
+        context.assets.open(nama).bufferedReader().readLines()
+            .map { it.trim() }.filter { it.isNotEmpty() }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    private fun buatInterpreter(context: Context, nama: String): Interpreter? = try {
+        val fd = context.assets.openFd(nama)
+        val stream = FileInputStream(fd.fileDescriptor)
+        val buffer = stream.channel.map(
+            FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength
+        )
+        Interpreter(buffer)
     } catch (_: Exception) {
         null
     }
 
-    private val recognizer = TextRecognition.getClient(
-        TextRecognizerOptions.DEFAULT_OPTIONS
-    )
-
-    // Model bisa int8 (tensor uint8/int8) atau float16 (tensor
-    // float32); kode menyesuaikan input/output dengan jenis tensornya.
-    // Keluaran model adalah LOGIT (tanpa softmax); softmax dengan
-    // temperature dilakukan di sini.
-    private val modelInputIsFloat: Boolean = try {
-        interpreter?.getInputTensor(0)?.dataType() ==
-            org.tensorflow.lite.DataType.FLOAT32
-    } catch (_: Exception) {
-        false
-    }
-    private val outputScale: Float = try {
-        interpreter?.getOutputTensor(0)?.quantizationParams()?.scale ?: 0f
-    } catch (_: Exception) {
-        0f
-    }
-    private val outputZeroPoint: Int = try {
-        interpreter?.getOutputTensor(0)?.quantizationParams()?.zeroPoint ?: 0
-    } catch (_: Exception) {
-        0
-    }
-
-    private var lastAnalyzeTime = 0L
-    private val analyzeIntervalMs = 1000L
-    private var isProcessing = false
-
-    private var lastCandidate: Int? = null
-
-    private fun loadLabels(context: Context): List<String> {
-        return try {
-            context.assets.open(LABELS_FILE).bufferedReader().readLines()
-                .map { it.trim() }.filter { it.isNotEmpty() }
-        } catch (_: Exception) {
-            listOf("1000", "2000", "5000", "10000", "20000", "50000", "100000", "bukan_uang")
-        }
-    }
-
-    private fun loadModelFile(context: Context): ByteBuffer {
-        val fd = context.assets.openFd(MODEL_FILE)
-        val stream = FileInputStream(fd.fileDescriptor)
-        val channel = stream.channel
-        return channel.map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength)
-    }
-
-    @androidx.camera.core.ExperimentalGetImage
     override fun analyze(image: ImageProxy) {
-        val now = System.currentTimeMillis()
-        if (now - lastAnalyzeTime < analyzeIntervalMs || isProcessing) {
+        if (closed) {
             image.close()
             return
         }
-        val mediaImage = image.image
-        if (mediaImage == null) {
+        val now = System.currentTimeMillis()
+        if (now - lastAnalyzeTime < analyzeIntervalMs) {
             image.close()
             return
         }
         lastAnalyzeTime = now
-        isProcessing = true
         try {
             val bitmap = image.toBitmap()
             val luminance = averageLuminance(bitmap)
-
-            // Model tidak termuat: jatuh kembali ke OCR saja supaya
-            // fitur tetap jalan (dengan batas lama: butuh angka terbaca).
-            val model = interpreter
-            if (model == null) {
-                runOcrOnly(mediaImage, image.imageInfo.rotationDegrees, luminance, image)
+            if (!modelSiap) {
+                laporkanGalat()
+                emit(null, luminance, false, false)
                 return
             }
-
             val hasil = classify(bitmap, image.imageInfo.rotationDegrees)
-            val noteVisible = hasil.isMoney
-            val candidate = hasil.amount
-
-            when {
-                // Yakin menurut aturan bicara: OCR diam-diam memeriksa
-                // sebagai VETO — bila OCR membaca jelas nominal lain,
-                // jangan ucapkan (lebih aman belum terbaca daripada
-                // salah nominal). Bila OCR tidak membaca apa-apa,
-                // model tetap dipakai.
-                candidate != null && hasil.speakable -> {
-                    val input = InputImage.fromMediaImage(
-                        mediaImage, image.imageInfo.rotationDegrees
-                    )
-                    recognizer.process(input)
-                        .addOnSuccessListener { visionText ->
-                            val ocrAmount = findDenomination(visionText.text)
-                            val amount = when {
-                                // Model bilang 100000 (Soekarno-Hatta)
-                                // tapi angka yang tercetak 75000.
-                                candidate == 100000 && ocrAmount == 75000 ->
-                                    stabilize(75000)
-                                // OCR membaca jelas nominal lain:
-                                // veto, jangan ucapkan.
-                                ocrAmount != null && ocrAmount != candidate -> {
-                                    lastCandidate = null
-                                    null
-                                }
-                                else -> stabilize(candidate)
-                            }
-                            emit(amount, luminance, noteVisible)
-                        }
-                        .addOnFailureListener {
-                            // OCR gagal: model tetap dipakai.
-                            emit(stabilize(candidate), luminance, noteVisible)
-                        }
-                        .addOnCompleteListener {
-                            isProcessing = false
-                            image.close()
-                        }
-                }
-                // Ragu tapi ada kandidat: OCR diam-diam memeriksa.
-                candidate != null && hasil.confidence >= OCR_CHECK_THRESHOLD -> {
-                    val input = InputImage.fromMediaImage(
-                        mediaImage, image.imageInfo.rotationDegrees
-                    )
-                    recognizer.process(input)
-                        .addOnSuccessListener { visionText ->
-                            val ocrAmount = findDenomination(visionText.text)
-                            val amount = when {
-                                // OCR setuju dengan model.
-                                ocrAmount != null && ocrAmount == candidate ->
-                                    stabilize(candidate)
-                                // Model bilang 100000 (Soekarno-Hatta)
-                                // tapi angka yang tercetak 75000.
-                                candidate == 100000 && ocrAmount == 75000 ->
-                                    stabilize(75000)
-                                else -> null
-                            }
-                            emit(amount, luminance, noteVisible)
-                        }
-                        .addOnFailureListener {
-                            lastCandidate = null
-                            emit(null, luminance, noteVisible)
-                        }
-                        .addOnCompleteListener {
-                            isProcessing = false
-                            image.close()
-                        }
-                }
-                // Tidak ada uang / terlalu ragu: belum terbaca.
-                else -> {
-                    lastCandidate = null
-                    emit(null, luminance, noteVisible)
-                    isProcessing = false
-                    image.close()
-                }
+            gagalBerurutan = 0
+            if (hasil.amount != null && hasil.speakable) {
+                val amount = konfirmasi(hasil)
+                emit(amount, luminance, true, amount == null)
+            } else {
+                // Frame tidak mengonfirmasi kandidat yang sama:
+                // rantai stabil dan keadaan terkonfirmasi dibersihkan.
+                kandidatTerakhir = null
+                terkonfirmasi = null
+                emit(
+                    null,
+                    luminance,
+                    hasil.isMoney,
+                    hasil.isMoney && hasil.confidence >= 0.50f
+                )
             }
         } catch (_: Exception) {
-            isProcessing = false
-            lastCandidate = null
+            kandidatTerakhir = null
+            terkonfirmasi = null
+            laporkanGalat()
+        } finally {
             image.close()
         }
     }
 
-    /** Nominal hanya diakui bila SAMA pada 2 frame berurutan. */
-    private fun stabilize(candidate: Int): Int? {
-        return if (candidate == lastCandidate) {
-            lastCandidate = null
-            candidate
-        } else {
-            lastCandidate = candidate
-            null
+    private fun laporkanGalat() {
+        gagalBerurutan++
+        if (gagalBerurutan >= 3 && !galatDiumumkan) {
+            galatDiumumkan = true
+            onError?.invoke()
         }
     }
 
-    private fun emit(amount: Int?, luminance: Float, noteVisible: Boolean) {
+    /**
+     * Stabil 2 frame cepat, jalur segera sangat ketat, dan sesudah
+     * terkonfirmasi nominal sama tetap dilaporkan sebagai nominal.
+     */
+    private fun konfirmasi(hasil: HasilKlasifikasi): Int? {
+        val amount = hasil.amount ?: return null
+        if (amount == terkonfirmasi) return amount
+        val segera = hasil.confidence >= SEGERA_KEYAKINAN &&
+            hasil.margin >= SEGERA_MARGIN &&
+            amount != 50000 && amount != 2000
+        if (segera || amount == kandidatTerakhir) {
+            terkonfirmasi = amount
+            kandidatTerakhir = amount
+            return amount
+        }
+        kandidatTerakhir = amount
+        terkonfirmasi = null
+        return null
+    }
+
+    private fun emit(
+        amount: Int?,
+        luminance: Float,
+        noteVisible: Boolean,
+        terlihatBelumTerbaca: Boolean
+    ) {
+        if (closed) return
         if (amount != null) {
             val name = SPOKEN_NAMES[amount] ?: amount.toString()
-            onResult(MoneyResult(amount, "Uang $name rupiah.", "", true, luminance))
+            onResult(
+                MoneyResult(amount, "Uang $name rupiah.", "", true, luminance)
+            )
         } else {
-            onResult(MoneyResult(null, "", NOT_READ, noteVisible, luminance))
+            onResult(
+                MoneyResult(
+                    null, "", NOT_READ, noteVisible, luminance,
+                    terlihatBelumTerbaca
+                )
+            )
         }
     }
 
     private class HasilKlasifikasi(
         val amount: Int?,
         val confidence: Float,
+        val margin: Float,
         val isMoney: Boolean,
-        /** Lolos ambang + margin aturan bicara. */
         val speakable: Boolean
     )
 
-    /**
-     * Klasifikasi satu frame: tegakkan orientasi, letterbox 320x160,
-     * inferensi asli + putar 180 (logit dirata-rata), softmax dengan
-     * temperature, lalu aturan ambang + margin.
-     */
     private fun classify(bitmap: Bitmap, rotationDegrees: Int): HasilKlasifikasi {
-        val model = interpreter ?: return HasilKlasifikasi(null, 0f, false, false)
+        val model = interpreter ?: return HasilKlasifikasi(null, 0f, 0f, false, false)
         val tegak = tegakkan(bitmap, rotationDegrees)
-        val canvas = letterbox(tegak)
-        val logits1 = runModel(model, canvas)
-        val terbalik = Bitmap.createBitmap(
-            canvas, 0, 0, INPUT_W, INPUT_H,
-            Matrix().apply { postRotate(180f) }, true
-        )
-        val logits2 = runModel(model, terbalik)
-        val logits = FloatArray(labels.size) { (logits1[it] + logits2[it]) / 2f }
+        val logits = logitDuaPandangan(model, tegak, labels.size)
         val probs = softmaxTemperature(logits)
-
-        var bestIdx = -1
-        var bestProb = 0f
-        var secondIdx = -1
-        var secondProb = 0f
-        for (i in labels.indices) {
-            if (probs[i] > bestProb) {
-                secondProb = bestProb
-                secondIdx = bestIdx
-                bestProb = probs[i]
-                bestIdx = i
-            } else if (probs[i] > secondProb) {
-                secondProb = probs[i]
-                secondIdx = i
-            }
-        }
-        if (bestIdx < 0) return HasilKlasifikasi(null, 0f, false, false)
+        val urut = probs.indices.sortedByDescending { probs[it] }
+        val bestIdx = urut[0]
+        val secondIdx = urut.getOrNull(1) ?: -1
+        val bestProb = probs[bestIdx]
+        val secondProb = if (secondIdx >= 0) probs[secondIdx] else 0f
         val label = labels[bestIdx]
         if (label == "bukan_uang") {
-            return HasilKlasifikasi(null, bestProb, false, false)
+            return HasilKlasifikasi(null, bestProb, bestProb - secondProb, false, false)
         }
-        val amount = label.toIntOrNull()
-            ?: return HasilKlasifikasi(null, bestProb, false, false)
+        var amount = label.toIntOrNull()
+            ?: return HasilKlasifikasi(null, bestProb, 0f, false, false)
         val secondLabel = if (secondIdx >= 0) labels[secondIdx] else ""
         val pasanganSulit =
             (label == "50000" && secondLabel == "2000") ||
@@ -372,11 +250,59 @@ class MoneyAnalyzer(
             CONFIRM_THRESHOLD
         }
         val marginSyarat = if (pasanganSulit) MARGIN_MIN_HARD_PAIR else MARGIN_MIN
-        val speakable = bestProb >= ambang && (bestProb - secondProb) >= marginSyarat
-        return HasilKlasifikasi(amount, bestProb, true, speakable)
+        var speakable = bestProb >= ambang &&
+            (bestProb - secondProb) >= marginSyarat
+
+        // Pemeriksa Rp75.000 vs Rp100.000 buatan sendiri.
+        if (amount == 100000 && speakable) {
+            val pemeriksa = interpreter9
+            if (pemeriksa != null && labels9.size == 9) {
+                val logit9 = logitDuaPandangan(pemeriksa, tegak, labels9.size)
+                val prob9 = softmaxTemperature(logit9)
+                val p75000 = prob9[labels9.indexOf("75000")]
+                val p100000 = prob9[labels9.indexOf("100000")]
+                when {
+                    p75000 >= 0.75f -> amount = 75000
+                    p100000 >= 0.50f -> amount = 100000
+                    else -> speakable = false
+                }
+            }
+        }
+        return HasilKlasifikasi(
+            amount, bestProb, bestProb - secondProb, true, speakable
+        )
     }
 
-    /** Putar bitmap menjadi tegak; bila potret, putar ke lanskap. */
+    /**
+     * Rata-rata logit letterbox polos + pelurusan kontur, masing-
+     * masing tegak dan putar 180 derajat. Bila kontur tidak
+     * meyakinkan, pandangan kedua adalah polos itu sendiri.
+     */
+    private fun logitDuaPandangan(
+        model: Interpreter,
+        tegak: Bitmap,
+        jumlahKelas: Int
+    ): FloatArray {
+        val polos = letterbox(tegak)
+        val lurus = try {
+            PlaRektifikasi.luruskan(tegak)?.let { letterbox(it) }
+        } catch (_: Exception) {
+            null
+        } ?: polos
+        val jumlah = FloatArray(jumlahKelas)
+        for (kanvas in listOf(polos, lurus)) {
+            val a = runModel(model, kanvas, jumlahKelas)
+            val terbalik = Bitmap.createBitmap(
+                kanvas, 0, 0, INPUT_W, INPUT_H,
+                Matrix().apply { postRotate(180f) }, true
+            )
+            val b = runModel(model, terbalik, jumlahKelas)
+            for (i in 0 until jumlahKelas) jumlah[i] += a[i] + b[i]
+        }
+        for (i in jumlah.indices) jumlah[i] /= 4f
+        return jumlah
+    }
+
     private fun tegakkan(bitmap: Bitmap, rotationDegrees: Int): Bitmap {
         var hasil = bitmap
         if (rotationDegrees % 360 != 0) {
@@ -394,7 +320,6 @@ class MoneyAnalyzer(
         return hasil
     }
 
-    /** Letterbox ke 320x160 padding abu-abu, sama dengan pelatihan. */
     private fun letterbox(bitmap: Bitmap): Bitmap {
         val scale = minOf(
             INPUT_W.toFloat() / bitmap.width,
@@ -415,43 +340,31 @@ class MoneyAnalyzer(
         return canvasBmp
     }
 
-    /** Satu inferensi; mengembalikan logit (terdekuantisasi bila int8). */
-    private fun runModel(model: Interpreter, canvas: Bitmap): FloatArray {
+    /**
+     * Satu inferensi model float. Input piksel 0..255 mentah adalah
+     * kontrak praproses pelatihan kedua model; keluaran logit.
+     */
+    private fun runModel(
+        model: Interpreter,
+        canvas: Bitmap,
+        jumlahKelas: Int
+    ): FloatArray {
         val pixels = IntArray(INPUT_W * INPUT_H)
         canvas.getPixels(pixels, 0, INPUT_W, 0, 0, INPUT_W, INPUT_H)
-        val logits = FloatArray(labels.size)
-        if (modelInputIsFloat) {
-            val input = ByteBuffer.allocateDirect(INPUT_W * INPUT_H * 3 * 4)
-                .order(ByteOrder.nativeOrder())
-            val floatInput = input.asFloatBuffer()
-            for (p in pixels) {
-                floatInput.put(((p shr 16) and 0xFF).toFloat())
-                floatInput.put(((p shr 8) and 0xFF).toFloat())
-                floatInput.put((p and 0xFF).toFloat())
-            }
-            val output = Array(1) { FloatArray(labels.size) }
-            input.rewind()
-            model.run(input, output)
-            for (i in labels.indices) logits[i] = output[0][i]
-        } else {
-            val input = ByteBuffer.allocateDirect(INPUT_W * INPUT_H * 3)
-                .order(ByteOrder.nativeOrder())
-            for (p in pixels) {
-                input.put(((p shr 16) and 0xFF).toByte())
-                input.put(((p shr 8) and 0xFF).toByte())
-                input.put((p and 0xFF).toByte())
-            }
-            val output = Array(1) { ByteArray(labels.size) }
-            input.rewind()
-            model.run(input, output)
-            for (i in labels.indices) {
-                logits[i] = ((output[0][i].toInt()) - outputZeroPoint) * outputScale
-            }
+        val input = ByteBuffer.allocateDirect(INPUT_W * INPUT_H * 3 * 4)
+            .order(ByteOrder.nativeOrder())
+        val floatInput = input.asFloatBuffer()
+        for (p in pixels) {
+            floatInput.put(((p shr 16) and 0xFF).toFloat())
+            floatInput.put(((p shr 8) and 0xFF).toFloat())
+            floatInput.put((p and 0xFF).toFloat())
         }
-        return logits
+        val output = Array(1) { FloatArray(jumlahKelas) }
+        input.rewind()
+        model.run(input, output)
+        return output[0]
     }
 
-    /** Softmax dengan temperature scaling (kalibrasi keyakinan). */
     private fun softmaxTemperature(logits: FloatArray): FloatArray {
         val scaled = FloatArray(logits.size) { logits[it] / TEMPERATURE }
         val max = scaled.max()
@@ -465,7 +378,6 @@ class MoneyAnalyzer(
         return exps
     }
 
-    /** Rata-rata luminance frame (0..1) untuk flash otomatis. */
     private fun averageLuminance(bitmap: Bitmap): Float {
         return try {
             val small = Bitmap.createScaledBitmap(bitmap, 32, 32, true)
@@ -473,10 +385,9 @@ class MoneyAnalyzer(
             small.getPixels(pixels, 0, 32, 0, 0, 32, 32)
             var sum = 0.0
             for (p in pixels) {
-                val r = (p shr 16) and 0xFF
-                val g = (p shr 8) and 0xFF
-                val b = p and 0xFF
-                sum += 0.299 * r + 0.587 * g + 0.114 * b
+                sum += 0.299 * ((p shr 16) and 0xFF) +
+                    0.587 * ((p shr 8) and 0xFF) +
+                    0.114 * (p and 0xFF)
             }
             (sum / pixels.size / 255.0).toFloat()
         } catch (_: Exception) {
@@ -484,72 +395,10 @@ class MoneyAnalyzer(
         }
     }
 
-    /** Cadangan bila model tidak termuat: OCR saja seperti versi lama. */
-    private fun runOcrOnly(
-        mediaImage: android.media.Image,
-        rotation: Int,
-        luminance: Float,
-        image: ImageProxy
-    ) {
-        val input = InputImage.fromMediaImage(mediaImage, rotation)
-        recognizer.process(input)
-            .addOnSuccessListener { visionText ->
-                val amount = findDenomination(visionText.text)
-                emit(if (amount != null) stabilize(amount) else null, luminance, amount != null)
-            }
-            .addOnFailureListener {
-                lastCandidate = null
-                emit(null, luminance, false)
-            }
-            .addOnCompleteListener {
-                isProcessing = false
-                image.close()
-            }
-    }
-
-    /**
-     * Cari nominal dari ANGKA yang terbaca ("100.000", "100 000",
-     * "Rp100000" dst. dibersihkan lalu dicocokkan persis).
-     * Tulisan angka hanya penguat: bila tulisan menyebut nominal lain
-     * dari angka yang terbaca, frame ini dianggap belum terbaca,
-     * karena salah satu dari keduanya pasti salah baca.
-     */
-    private fun findDenomination(rawText: String): Int? {
-        val digitGroups = Regex("[0-9][0-9., ]*").findAll(rawText)
-        for (match in digitGroups) {
-            val cleaned = match.value
-                .replace(".", "")
-                .replace(",", "")
-                .replace(" ", "")
-            val value = cleaned.toIntOrNull() ?: continue
-            if (value !in NOMINAL) continue
-            val upper = rawText.uppercase().replace(Regex("\\s+"), " ")
-            val wordAmount = findWordAmount(upper)
-            if (wordAmount != null && wordAmount != value) {
-                return null
-            }
-            return value
-        }
-        return null
-    }
-
-    private fun findWordAmount(upperText: String): Int? {
-        for ((words, amount) in WORD_AMOUNTS) {
-            if (upperText.contains(words)) return amount
-        }
-        return null
-    }
-
-    fun close() {
-        try {
-            interpreter?.close()
-        } catch (_: Exception) {
-            // abaikan
-        }
-        try {
-            recognizer.close()
-        } catch (_: Exception) {
-            // abaikan
-        }
+    override fun close() {
+        if (closed) return
+        closed = true
+        try { interpreter?.close() } catch (_: Exception) { }
+        try { interpreter9?.close() } catch (_: Exception) { }
     }
 }

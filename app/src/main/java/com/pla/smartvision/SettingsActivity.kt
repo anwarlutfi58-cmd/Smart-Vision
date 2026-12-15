@@ -41,6 +41,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import id.pla.design.PlaHairline
+import id.pla.design.PlaInfoRow
+import id.pla.design.PlaLiveStatus
 import id.pla.design.PlaIcons
 import id.pla.design.PlaScreen
 import id.pla.design.PlaSectionTitle
@@ -67,6 +69,9 @@ class SettingsActivity : ComponentActivity() {
 
     /** Pilihan yang sedang dibuka dialognya, null bila tidak ada. */
     private var pilihanTerbuka by mutableStateOf<Pilihan?>(null)
+
+    /** Pengumuman sopan sesudah pilihan berubah. */
+    private var pengumuman by mutableStateOf<String?>(null)
 
     private class Pilihan(
         val label: String,
@@ -106,6 +111,7 @@ class SettingsActivity : ComponentActivity() {
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = PlaSpacing.screenMargin)
             ) {
+                PlaLiveStatus(pengumuman)
                 PlaSectionTitle("Kamera")
                 BarisPengaturan(
                     label = "Kamera",
@@ -223,8 +229,14 @@ class SettingsActivity : ComponentActivity() {
                     ) { pos ->
                         settings.imageSize = ukuran[pos]
                         versi++
+                        pengumuman = "Ukuran foto: ${ukuran[pos]} piksel"
                     }
                 }
+                PlaSectionTitle("Tentang")
+                PlaInfoRow(
+                    label = "Versi",
+                    value = VersiAplikasi.nama(this@SettingsActivity)
+                )
                 Spacer(Modifier.height(PlaSpacing.l))
             }
         }
@@ -244,6 +256,7 @@ class SettingsActivity : ComponentActivity() {
         ) { pos ->
             simpan(kunci[pos])
             versi++
+            pengumuman = "$label: ${opsi[pos]}"
         }
     }
 
@@ -259,6 +272,7 @@ class SettingsActivity : ComponentActivity() {
         ) { pos ->
             simpan(pos == 1)
             versi++
+            pengumuman = "$label: ${if (pos == 1) "Aktif" else "Nonaktif"}"
         }
     }
 
@@ -315,6 +329,12 @@ class SettingsActivity : ComponentActivity() {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = PlaSpacing.button)
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = teks
+                                    stateDescription =
+                                        if (pos == pilihan.terpilih) "terpilih"
+                                        else "tidak terpilih"
+                                }
                                 .selectable(
                                     selected = pos == pilihan.terpilih,
                                     role = Role.RadioButton

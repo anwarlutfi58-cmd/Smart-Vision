@@ -1,28 +1,39 @@
 package com.pla.smartvision
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.RectF
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.face.FaceDetection
-import com.google.mlkit.vision.face.FaceDetectorOptions
+import java.io.Closeable
 
 /**
- * Mendeteksi wajah memakai ML Kit Face Detection.
+ * Mendeteksi wajah memakai detektor PLA sendiri
+ * ([PlaFaceDetector], BlazeFace tertanam, tanpa ML Kit dan
+ * tanpa internet).
  * - Menghitung luminance untuk mode flash otomatis.
- * - Mengembalikan posisi tengah wajah terbesar (normalized) untuk logika
- *   "foto sekali per posisi".
- * - Bisa menangkap bitmap frame saat wajah terdeteksi (captureNextFrame = true).
+ * - Mengembalikan posisi tengah wajah terbesar (normalized)
+ *   untuk logika "foto sekali per posisi".
+ * - Bisa menangkap bitmap frame yang sama saat wajah terdeteksi
+ *   (captureNextFrame = true); bitmap masih orientasi mentah
+ *   kamera, [FaceResult.rotationDegrees] yang menegakkannya.
+ *
+ * Senyum dan mata terbuka TIDAK lagi dinilai: detektor baru
+ * hanya memberi kotak dan enam titik kunci kasar (satu titik
+ * per mata, satu titik mulut), yang tidak cukup untuk
+ * menyimpulkan senyum atau mata tertutup dengan jujur. Fitur
+ * itu menunggu pengklasifikasi kecil buatan sendiri di atas
+ * potongan wajah; sampai saat itu aplikasi tidak mengucapkannya
+ * daripada mengarang.
  */
 class FaceAnalyzer(
-    private val onResult: (FaceResult) -> Unit
-) : ImageAnalysis.Analyzer {
+    context: Context,
+    private val onResult: (FaceResult) -> Unit,
+    private val onError: (() -> Unit)? = null
+) : ImageAnalysis.Analyzer, Closeable {
 
     data class FaceResult(
         val count: Int,
-        val smiling: Boolean,
-        val eyesOpen: Boolean,
         val luminance: Float,
         val faceCenterX: Float = -1f,   // normalized [0,1], -1 jika tidak ada wajah
         val faceCenterY: Float = -1f,
@@ -36,100 +47,72 @@ class FaceAnalyzer(
 
     @Volatile var captureNextFrame: Boolean = false
 
-    private val detector = FaceDetection.getClient(
-        FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
-            .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
-            .setMinFaceSize(0.15f)
-            .build()
-    )
+    private val detector = PlaFaceDetector(context)
 
     private var lastReportTime = 0L
-    private val reportIntervalMs = 800L
-    @Volatile private var processing = false
+    private val reportIntervalMs = 500L
+    @Volatile private var closed = false
+    private var gagalBerurutan = 0
+    private var galatDiumumkan = false
 
-    @androidx.camera.core.ExperimentalGetImage
     override fun analyze(image: ImageProxy) {
-        val mediaImage = image.image
-        if (mediaImage == null || processing) {
+        if (closed) {
             image.close()
             return
         }
-        processing = true
+        val now = System.currentTimeMillis()
+        if (now - lastReportTime < reportIntervalMs) {
+            image.close()
+            return
+        }
+        lastReportTime = now
+        try {
+            val luminance = computeLuminance(image)
+            val rotation = image.imageInfo.rotationDegrees
+            val bitmap = try {
+                image.toBitmap()
+            } catch (_: Exception) {
+                null
+            }
+            val faces = if (bitmap != null) {
+                detector.detect(bitmap, rotation)
+            } else {
+                emptyList()
+            }
+            val largest = faces.maxByOrNull { it.area }
 
-        val input = InputImage.fromMediaImage(mediaImage, image.imageInfo.rotationDegrees)
-        val imageWidth = image.width.toFloat()
-        val imageHeight = image.height.toFloat()
+            var faceBitmap: Bitmap? = null
+            if (captureNextFrame && faces.isNotEmpty() && bitmap != null) {
+                captureNextFrame = false
+                faceBitmap = bitmap
+            }
 
-        detector.process(input)
-            .addOnSuccessListener { faces ->
-                val now = System.currentTimeMillis()
-                if (now - lastReportTime < reportIntervalMs) return@addOnSuccessListener
-                lastReportTime = now
-
-                val smiling = faces.any {
-                    it.smilingProbability != null && it.smilingProbability!! > 0.6f
-                }
-                val eyesOpen = faces.all {
-                    it.leftEyeOpenProbability == null || it.leftEyeOpenProbability!! > 0.3f
-                }
-
-                var centerX = -1f
-                var centerY = -1f
-                var faceBox: RectF? = null
-                if (faces.isNotEmpty()) {
-                    val largest = faces.maxByOrNull {
-                        it.boundingBox.width().toLong() * it.boundingBox.height().toLong()
-                    }
-                    if (largest != null && imageWidth > 0 && imageHeight > 0) {
-                        centerX = largest.boundingBox.centerX() / imageWidth
-                        centerY = largest.boundingBox.centerY() / imageHeight
-                        // Kotak wajah ML Kit berada pada koordinat
-                        // gambar tegak; lebar/tinggi tertukar bila
-                        // rotasi kamera 90 atau 270 derajat.
-                        val rot = image.imageInfo.rotationDegrees
-                        val uprightW = if (rot == 90 || rot == 270) imageHeight else imageWidth
-                        val uprightH = if (rot == 90 || rot == 270) imageWidth else imageHeight
-                        val bb = largest.boundingBox
-                        faceBox = RectF(
-                            bb.left / uprightW,
-                            bb.top / uprightH,
-                            bb.right / uprightW,
-                            bb.bottom / uprightH
-                        )
-                    }
-                }
-
-                var faceBitmap: Bitmap? = null
-                if (captureNextFrame && faces.isNotEmpty()) {
-                    captureNextFrame = false
-                    try {
-                        faceBitmap = image.toBitmap()
-                    } catch (_: Exception) {
-                        faceBitmap = null
-                    }
-                }
-
-                val luminance = computeLuminance(image)
-                onResult(
-                    FaceResult(
-                        count = faces.size,
-                        smiling = smiling,
-                        eyesOpen = eyesOpen,
-                        luminance = luminance,
-                        faceCenterX = centerX,
-                        faceCenterY = centerY,
-                        faceBitmap = faceBitmap,
-                        faceBox = faceBox,
-                        rotationDegrees = image.imageInfo.rotationDegrees
-                    )
+            gagalBerurutan = 0
+            onResult(
+                FaceResult(
+                    count = faces.size,
+                    luminance = luminance,
+                    faceCenterX = largest?.centerX ?: -1f,
+                    faceCenterY = largest?.centerY ?: -1f,
+                    faceBitmap = faceBitmap,
+                    faceBox = largest?.let {
+                        RectF(it.left, it.top, it.right, it.bottom)
+                    },
+                    rotationDegrees = rotation
                 )
+            )
+        } catch (_: Exception) {
+            // Satu frame gagal tidak boleh mematikan mode wajah;
+            // frame berikutnya dicoba lagi. Kegagalan menetap
+            // diumumkan sekali, tidak diam selamanya.
+            gagalBerurutan++
+            if (gagalBerurutan >= 3 && !galatDiumumkan) {
+                galatDiumumkan = true
+                onError?.invoke()
             }
-            .addOnCompleteListener {
-                processing = false
-                image.close()
-            }
+        } finally {
+            image.close()
+        }
     }
 
     private fun computeLuminance(image: ImageProxy): Float {
@@ -151,5 +134,11 @@ class FaceAnalyzer(
         } catch (_: Exception) {
             0.5f
         }
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        detector.close()
     }
 }

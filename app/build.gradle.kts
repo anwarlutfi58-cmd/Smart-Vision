@@ -74,6 +74,11 @@ android {
     lint {
         abortOnError = true
     }
+    // Model dibaca lewat assets.openFd dan dipetakan langsung;
+    // aset tflite wajib tidak terkompresi di dalam APK.
+    androidResources {
+        noCompress += "tflite"
+    }
 }
 
 dependencies {
@@ -96,9 +101,9 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$camerax")
     implementation("androidx.camera:camera-view:$camerax")
 
-    implementation("com.google.mlkit:face-detection:16.1.7")
-    implementation("com.google.mlkit:text-recognition:16.0.1")
-    // Cek Uang profesional: pengenal gambar uang (model TFLite di assets).
+    // Tanpa ML Kit Google sama sekali: wajah BlazeFace tertanam,
+    // uang dua model PLA sendiri, pelurusan kontur Kotlin sendiri.
+    // Model TFLite di assets: pengenal gambar uang dan detektor wajah.
     implementation("org.tensorflow:tensorflow-lite:2.14.0")
 
     debugImplementation("androidx.compose.ui:ui-test-manifest")

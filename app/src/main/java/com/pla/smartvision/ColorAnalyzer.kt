@@ -17,7 +17,8 @@ import androidx.camera.core.ImageProxy
  * tidak bisa dikenali.
  */
 class ColorAnalyzer(
-    private val onResult: (ColorResult) -> Unit
+    private val onResult: (ColorResult) -> Unit,
+    private val onError: (() -> Unit)? = null
 ) : ImageAnalysis.Analyzer {
 
     data class ColorResult(
@@ -30,7 +31,9 @@ class ColorAnalyzer(
     )
 
     private var lastReportTime = 0L
-    private val reportIntervalMs = 1200L
+    private val reportIntervalMs = 350L
+    private var gagalBerurutan = 0
+    private var galatDiumumkan = false
 
     override fun analyze(image: ImageProxy) {
         try {
@@ -82,6 +85,7 @@ class ColorAnalyzer(
             val luminance = (lumSum / count / 255.0).toFloat()
 
             lastReportTime = now
+            gagalBerurutan = 0
             onResult(
                 ColorResult(
                     dominant,
@@ -91,7 +95,11 @@ class ColorAnalyzer(
                 )
             )
         } catch (_: Exception) {
-            // abaikan frame rusak
+            gagalBerurutan++
+            if (gagalBerurutan >= 5 && !galatDiumumkan) {
+                galatDiumumkan = true
+                onError?.invoke()
+            }
         } finally {
             image.close()
         }
@@ -106,23 +114,24 @@ class ColorAnalyzer(
 
         // Hitam, putih, abu-abu, krem, dan coklat didahulukan.
         if (v < 0.12f) return "Hitam"
+        if (s in 0.04f..0.35f && v > 0.88f && h in 25f..65f) return "Krem"
         if (s < 0.12f) return if (v > 0.85f) "Putih" else "Abu-abu"
-        if (s < 0.35f && v > 0.88f && h in 25f..65f) return "Krem"
         if (h in 10f..40f && s in 0.25f..0.75f && v in 0.20f..0.60f) return "Coklat"
 
         val base = when {
             h < 15f || h >= 345f -> "Merah"
             h < 40f -> "Oranye"
-            h < 50f -> if (s > 0.4f && v > 0.55f) "Emas" else "Kuning"
+            h < 55f -> if (s > 0.4f && v > 0.55f) "Emas" else "Kuning"
             h < 70f -> "Kuning"
             h < 150f -> "Hijau"
             h < 190f -> "Toska"
             h < 250f -> "Biru"
             h < 290f -> "Ungu"
+            h < 330f -> if (s > 0.65f && v > 0.65f) "Magenta" else "Merah muda"
             else -> "Merah muda"
         }
         // "Merah muda" sudah terang dengan sendirinya.
-        if (base == "Merah muda") return base
+        if (base == "Merah muda" || base == "Magenta") return base
         val modifier = when {
             v < 0.30f -> "gelap"
             s > 0.65f && v > 0.70f -> "terang"

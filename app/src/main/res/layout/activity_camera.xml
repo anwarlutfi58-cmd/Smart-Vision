@@ -38,7 +38,10 @@
         android:layout_gravity="top|end"
         android:layout_margin="16dp"
         android:background="@drawable/bg_pill_overlay"
-        android:minHeight="48dp"
+        android:minHeight="56dp"
+        android:clickable="true"
+        android:focusable="true"
+        android:contentDescription="Flash. Ketuk untuk mengganti"
         android:gravity="center"
         android:paddingStart="16dp"
         android:paddingEnd="16dp"
@@ -77,8 +80,31 @@
             android:textColor="@color/accent"
             android:textSize="14sp" />
 
+        <Button
+            android:id="@+id/btnRetryCamera"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="8dp"
+            android:text="Coba lagi"
+            android:textAllCaps="false"
+            android:textSize="16sp"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/btnOpenSettings"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="8dp"
+            android:text="Buka pengaturan aplikasi"
+            android:textAllCaps="false"
+            android:textSize="16sp"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/statusText"
+            android:clickable="true"
+            android:focusable="true"
+            android:contentDescription="Hasil terakhir. Ketuk untuk mengulang"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
